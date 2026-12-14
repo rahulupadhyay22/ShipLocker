@@ -1,3 +1,4 @@
+import json
 import logging
 from datetime import timedelta
 
@@ -463,6 +464,12 @@ class CreatePersonalShopPaymentOrderView(LoginRequiredMixin, LockerOwnershipMixi
             # changed since it was created (e.g. an admin edit or the
             # refresh_service_fee_discount() call above) — otherwise the
             # customer would be charged the stale amount via Razorpay.
+            if existing and existing.amount != amount:
+                existing.status = 'failed'
+                existing.failure_reason = 'Superseded by an updated quotation total before payment completed'
+                existing.save(update_fields=['status', 'failure_reason'])
+                existing = None
+
             if existing and existing.razorpay_order_id and existing.amount == amount:
                 return JsonResponse({
                     'order_id': existing.razorpay_order_id,
@@ -480,6 +487,8 @@ class CreatePersonalShopPaymentOrderView(LoginRequiredMixin, LockerOwnershipMixi
                 payment_method='razorpay',
                 status='pending',
                 description=f'TrunkAssist quotation for {obj.display_id}',
+                # Pins this order to one quotation; checked at capture time.
+                notes=json.dumps({'quotation_id': str(quotation.pk)}),
             )
 
             order = service.create_order(

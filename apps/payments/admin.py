@@ -21,13 +21,29 @@ CHARGE_STATUS_COLORS = {
 }
 
 
+class RefundRequiredFilter(admin.SimpleListFilter):
+    """Payments captured by Razorpay but NOT applied (stale order, already
+    paid, cancelled request) -- money must be refunded manually."""
+    title = 'refund required'
+    parameter_name = 'refund_required'
+
+    def lookups(self, request, model_admin):
+        return [('yes', '⚠️ Refund required')]
+
+    def queryset(self, request, queryset):
+        if self.value() == 'yes':
+            from .views import REFUND_FLAG
+            return queryset.filter(status='captured', failure_reason__startswith=REFUND_FLAG)
+        return queryset
+
+
 @admin.register(Payment)
 class PaymentAdmin(ModelAdmin):
     list_display = [
         'display_id', 'user', 'shipment', 'formatted_amount',
         'payment_method', 'status_badge', 'created_at'
     ]
-    list_filter = ['status', 'payment_method', 'currency', 'created_at']
+    list_filter = [RefundRequiredFilter, 'status', 'payment_method', 'currency', 'created_at']
     search_fields = [
         'display_id', 'user__email',
         'razorpay_order_id', 'razorpay_payment_id',
@@ -105,7 +121,12 @@ class PaymentAdmin(ModelAdmin):
                 payment.status = 'captured'
                 payment.paid_at = timezone.now()
                 payment.save(update_fields=['status', 'paid_at'])
-                apply_payment_captured_side_effects(payment)
+                if not apply_payment_captured_side_effects(payment):
+                    self.message_user(
+                        request,
+                        f'{payment.display_id}: captured but NOT applied ({payment.failure_reason}).',
+                        level='warning',
+                    )
 
     @admin.action(description='❌ Mark as Failed')
     def mark_failed(self, request, queryset):

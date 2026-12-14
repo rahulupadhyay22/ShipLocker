@@ -629,6 +629,12 @@ class SelectShippingServiceView(LoginRequiredMixin, UserOwnershipMixin, SingleOb
         shipment.shipping_cost = final_price
         shipment.shipping_cost_standard = price
         shipment.save(update_fields=['service_type', 'shipping_cost', 'shipping_cost_standard', 'updated_at'])
+        # Any order created for the old tier now has the wrong amount. The
+        # Razorpay order itself stays payable (no expire_by), so the real
+        # guard is at capture time; this just stops it being reused.
+        shipment.payments.filter(status='pending').update(
+            status='failed', failure_reason='Superseded by a service tier change'
+        )
 
         logger.info(
             f"Service tier selected: user={request.user.email} shipment={shipment.pk} "

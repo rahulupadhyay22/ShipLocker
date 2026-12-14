@@ -32,7 +32,9 @@ class RateLimitMiddleware:
         '/payments/create-order/': 'authenticated',
         '/payments/premium/create-order/': 'authenticated',
         '/payments/verify/': 'authenticated',
-        '/payments/webhook/razorpay/': 'public',
+        # Razorpay webhook deliberately NOT rate-limited: every delivery comes
+        # from a few Razorpay IPs (one shared counter), and HMAC verification
+        # already rejects forged calls. Limiting it drops real captures.
     }
 
     def __init__(self, get_response):

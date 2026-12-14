@@ -20,6 +20,75 @@ from apps.shipments.models import Shipment
 
 logger = logging.getLogger('security')
 
+# Money already settled: never flip these back to failed, never re-run capture
+# side effects on them (otherwise a bad-signature -> good-signature replay
+# re-grants premium years, re-records savings, re-finalizes returns).
+SETTLED_STATUSES = ('captured', 'refunded', 'partially_refunded')
+OPEN_STATUSES = ('pending', 'authorized')
+REFUND_FLAG = 'REFUND REQUIRED'
+
+
+def _is_refund_flagged(payment):
+    return (payment.failure_reason or '').startswith(REFUND_FLAG)
+
+
+def _shipment_payment_problem(payment, shipment):
+    """Why this payment must NOT mark the shipment paid, or None if it may.
+
+    Compares what *this* payment covered (its notes breakdown, fixed at order
+    time) with the shipment's current stored charges -- not a fresh total_due,
+    which also moves for honest payers (storage accruing daily). Storage is
+    pinned separately by batch_charge_ids. Catches a superseded cheaper order
+    (Economy order paid after switching to Express) and a second payment for
+    an already-paid shipment."""
+    try:
+        notes = json.loads(payment.notes or '{}')
+    except (TypeError, json.JSONDecodeError):
+        notes = {}
+    if not isinstance(notes, dict) or 'shipping_due' not in notes:
+        return None  # manual/legacy payment with no breakdown to check
+    paid_for = sum(
+        Decimal(str(notes.get(k) or '0')) for k in ('shipping_due', 'consolidation_due', 'addons_due')
+    )
+    if shipment.payment_status == 'paid':
+        return 'shipment already paid' if paid_for > 0 else None
+    addons = shipment.addons.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
+    now_due = ((shipment.shipping_cost or Decimal('0.00'))
+               + (shipment.consolidation_fee or Decimal('0.00')) + addons).quantize(Decimal('0.01'))
+    if paid_for < now_due:
+        return f'order out of date: covered {paid_for}, shipment now due {now_due}'
+    return None
+
+
+def _trunkassist_payment_problem(payment, ps_request):
+    """Same idea for TrunkAssist: a payment may only approve the quotation it
+    was created for (notes['quotation_id']), at no less than its current total,
+    and never a cancelled request or an already-approved quotation."""
+    if ps_request.status == 'cancelled':
+        return 'request cancelled before payment completed'
+    quotation = ps_request.active_quotation
+    if quotation is None or quotation.status != 'pending':
+        return 'no pending quotation (already paid, expired or replaced)'
+    try:
+        notes = json.loads(payment.notes or '{}')
+    except (TypeError, json.JSONDecodeError):
+        notes = {}
+    quotation_id = notes.get('quotation_id') if isinstance(notes, dict) else None
+    if quotation_id and quotation_id != str(quotation.pk):
+        return 'order was for a different quotation'
+    if payment.amount < quotation.total_amount:
+        return f'order out of date: paid {payment.amount}, quotation now {quotation.total_amount}'
+    return None
+
+
+def _flag_for_refund(payment, problem):
+    payment.failure_reason = f'{REFUND_FLAG}: {problem}'[:255]
+    Payment.objects.filter(pk=payment.pk).update(failure_reason=payment.failure_reason)
+    logger.error(
+        f"Payment captured but NOT applied ({problem}): payment={payment.pk} "
+        f"order={payment.razorpay_order_id} amount={payment.amount} -- refund required"
+    )
+
 
 def _get_pending_batch_charges_for_locker(locker):
     """All pending BatchCharge rows for this locker's batches. Unlike the old
@@ -128,7 +197,27 @@ def apply_payment_captured_side_effects(payment):
     PaymentAdmin.mark_captured (offline/manual payments) so every path
     that captures a payment does the same thing, not just the online
     Razorpay ones. Caller is responsible for setting payment.status
-    ='captured' (and paid_at) and saving first."""
+    ='captured' (and paid_at) and saving first, inside a transaction.
+
+    Returns False (and applies nothing) when the payment no longer matches
+    what it was for -- the payment stays 'captured' (money really was
+    taken) with failure_reason flagged for a manual refund."""
+    if payment.shipment_id:
+        shipment = Shipment.objects.select_for_update().get(pk=payment.shipment_id)
+        problem = _shipment_payment_problem(payment, shipment)
+        if problem:
+            _flag_for_refund(payment, problem)
+            return False
+        payment.shipment = shipment
+    elif payment.personal_shop_request_id:
+        from apps.personal_shop.models import PersonalShopRequest
+        ps_request = PersonalShopRequest.objects.select_for_update().get(pk=payment.personal_shop_request_id)
+        problem = _trunkassist_payment_problem(payment, ps_request)
+        if problem:
+            _flag_for_refund(payment, problem)
+            return False
+        payment.personal_shop_request = ps_request
+
     _mark_batch_charges_paid(payment)
     if payment.shipment:
         payment.shipment.payment_status = 'paid'
@@ -145,6 +234,13 @@ def apply_payment_captured_side_effects(payment):
     elif payment.payment_type == 'return_service_charge':
         from apps.locker.services.returns import finalize_return_request
         finalize_return_request(payment)
+    return True
+
+
+_STALE_ORDER_RESPONSE = {
+    'error': 'This order was replaced before payment completed. '
+             'Your payment will be refunded; please pay the updated amount.'
+}
 
 
 class CreatePaymentOrderView(LoginRequiredMixin, View):
@@ -422,9 +518,10 @@ class VerifyPaymentView(LoginRequiredMixin, View):
         )
 
         if not is_valid:
-            payment.status = 'failed'
-            payment.failure_reason = 'Signature verification failed'
-            payment.save()
+            # Conditional update: only an open payment may become failed.
+            Payment.objects.filter(pk=payment.pk, status__in=OPEN_STATUSES).update(
+                status='failed', failure_reason='Signature verification failed'
+            )
             logger.warning(
                 f"Payment signature FAILED: user={request.user.email} order={razorpay_order_id}"
             )
@@ -439,7 +536,15 @@ class VerifyPaymentView(LoginRequiredMixin, View):
                 raise Http404
 
             if payment.status == 'captured':
+                if _is_refund_flagged(payment):
+                    return JsonResponse(_STALE_ORDER_RESPONSE, status=409)
                 return JsonResponse({'status': 'success', 'payment_id': str(payment.pk)})
+            if payment.status in SETTLED_STATUSES:
+                logger.warning(
+                    f"Verify on settled payment rejected: user={request.user.email} "
+                    f"order={razorpay_order_id} status={payment.status}"
+                )
+                return JsonResponse({'error': 'Payment already settled'}, status=400)
 
             payment.razorpay_payment_id = razorpay_payment_id
             payment.razorpay_signature = razorpay_signature
@@ -447,7 +552,10 @@ class VerifyPaymentView(LoginRequiredMixin, View):
             payment.paid_at = timezone.now()
             payment.save()
 
-            apply_payment_captured_side_effects(payment)
+            applied = apply_payment_captured_side_effects(payment)
+
+        if not applied:
+            return JsonResponse(_STALE_ORDER_RESPONSE, status=409)
 
         logger.info(
             f"Payment VERIFIED: user={request.user.email} "
@@ -525,7 +633,7 @@ class RazorpayWebhookView(View):
                     with transaction.atomic():
                         payment = Payment.objects.select_for_update().get(razorpay_order_id=order_id)
 
-                        captured_now = payment.status != 'captured'
+                        captured_now = payment.status not in SETTLED_STATUSES
                         if captured_now:
                             payment.razorpay_payment_id = payment_id
                             payment.status = 'captured'
@@ -543,7 +651,6 @@ class RazorpayWebhookView(View):
             if order_id:
                 try:
                     payment = Payment.objects.get(razorpay_order_id=order_id)
-                    payment.status = 'failed'
                     # failure_reason is a CharField(max_length=255) -- Django
                     # doesn't enforce that at .save() time (only full_clean()
                     # does, which this path never calls), so an over-length
@@ -564,9 +671,17 @@ class RazorpayWebhookView(View):
                             f"(length={len(error_description)}) -- using default failure reason"
                         )
                         error_description = 'Payment failed'
-                    payment.failure_reason = error_description
-                    payment.save()
-                    logger.info(f"Webhook: Payment failed for order {order_id}")
+                    # Conditional update: a late/out-of-order failed event
+                    # must not overwrite a captured or refunded payment.
+                    updated = Payment.objects.filter(
+                        pk=payment.pk, status__in=OPEN_STATUSES
+                    ).update(status='failed', failure_reason=error_description)
+                    if updated:
+                        logger.info(f"Webhook: Payment failed for order {order_id}")
+                    else:
+                        logger.info(
+                            f"Webhook: ignored payment.failed for order {order_id} (status={payment.status})"
+                        )
                 except Payment.DoesNotExist:
                     pass
 
