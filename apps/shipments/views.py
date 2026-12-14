@@ -226,7 +226,13 @@ class ShipmentDetailView(LoginRequiredMixin, DetailView):
 
         context = super().get_context_data(**kwargs)
         shipment = self.object
-        shipment.refresh_shipping_discount()
+        # Show the current-plan price without writing on a GET; the payment
+        # order view refreshes and saves it before charging.
+        shipment.refresh_shipping_discount(save=False)
+
+        from apps.locker.utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [
+            i.image_path for item in shipment.items.all() for i in item.parcel.images.all()[:1]])
 
         context['warehouse_address'] = AppSettings.get_settings().warehouse_address
         context['service_options'] = _get_service_options(shipment)
@@ -336,6 +342,8 @@ class CreateShipmentView(LoginRequiredMixin, View):
         parcels = list(available_parcels)
         for parcel in parcels:
             parcel.billable_weight = parcel.billable_weight_kg or 0
+        from apps.locker.utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [i.image_path for p in parcels for i in p.images.all()[:1]])
 
         pending_charges = _get_pending_batch_charges_for_locker(locker)
         storage_fee_pending = pending_charges.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
@@ -403,6 +411,7 @@ class CreateShipmentView(LoginRequiredMixin, View):
         consolidation_fee = _get_consolidation_fee_amount(locker)
         consolidation_fee_standard = _lookup_consolidation_fee_standard()
 
+        declaration_path = None
         try:
             with transaction.atomic():
                 # select_for_update() locks the parcels being consumed for the
@@ -526,6 +535,11 @@ class CreateShipmentView(LoginRequiredMixin, View):
                     parcel.save(update_fields=['status', 'updated_at'])
         except Exception:
             logger.exception(f"Declaration signing failed for user={request.user.email}")
+            if declaration_path:
+                # The shipment rolled back after the PDF was uploaded: nothing
+                # references it, so don't leave a signed declaration orphaned.
+                from apps.accounts.services import delete_storage_file
+                delete_storage_file('invoices', declaration_path)
             messages.error(request, 'We could not process your declaration. Please try again.')
             return redirect('shipments:create')
 

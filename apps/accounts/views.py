@@ -12,8 +12,9 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 import logging
 
+from indiabox.client_ip import get_client_ip
 from indiabox.mixins import ObjectOwnershipRequiredMixin, SecureActionMixin
-from .models import User, Locker, SavedAddress, ConsentRecord
+from .models import User, Locker, SavedAddress, ConsentRecord, ensure_locker
 from .forms import SavedAddressForm
 from .account_deletion import delete_user_account, DeletionBlocked
 from .services import (
@@ -24,10 +25,6 @@ from .services import (
     calculate_premium_savings_trend,
     windowed_savings_pct,
 )
-
-
-def _client_ip(request):
-    return SecureActionMixin()._get_client_ip(request)
 
 
 def _record_signup_consent(request, user):
@@ -50,6 +47,8 @@ def _record_signup_consent(request, user):
 
 logger = logging.getLogger('security')
 
+
+_DEACTIVATED_MESSAGE = 'This account has been deactivated. Please contact support.'
 
 class LoginView(View):
     """Handle email OTP login."""
@@ -87,7 +86,7 @@ class LoginView(View):
         # (even one an attacker triggered) is in the real owner's inbox.
         blocked = otp_throttle.send_blocked(email)
         if blocked:
-            logger.warning(f'OTP send throttled ({blocked}) for {email} from {_client_ip(request)}')
+            logger.warning(f'OTP send throttled ({blocked}) for {email} from {get_client_ip(request)}')
             self._start_otp_session(request, email)
             if blocked == otp_throttle.COOLDOWN:
                 messages.info(request, f'We sent a code to {email} less than a minute ago. '
@@ -120,7 +119,7 @@ class LoginView(View):
         # Consent is only turned into a ConsentRecord if this OTP verify
         # actually creates a new User — see _record_signup_consent.
         request.session['signup_consent_given'] = True
-        request.session['signup_consent_ip'] = _client_ip(request)
+        request.session['signup_consent_ip'] = get_client_ip(request)
 
 
 class GoogleLoginView(View):
@@ -153,7 +152,7 @@ class GoogleLoginView(View):
             # it rides in the Django session (mirrors the OTP session token below).
             request.session['google_code_verifier'] = code_verifier
             request.session['signup_consent_given'] = True
-            request.session['signup_consent_ip'] = _client_ip(request)
+            request.session['signup_consent_ip'] = get_client_ip(request)
             return redirect(oauth_url)
         except Exception:
             logger.exception('Google login failed')
@@ -187,9 +186,12 @@ class GoogleCallbackView(View):
                     email=email,
                     defaults={'supabase_id': result.user.id}
                 )
+                ensure_locker(user)
                 if created:
-                    Locker.objects.create(user=user)
                     _record_signup_consent(request, user)
+            if not user.is_active:
+                messages.error(request, _DEACTIVATED_MESSAGE)
+                return redirect('accounts:login')
             if not user.supabase_id:
                 user.supabase_id = result.user.id
                 user.save()
@@ -256,9 +258,18 @@ class VerifyOTPView(View):
                     email=email,
                     defaults={'supabase_id': result.user.id if result.user else None}
                 )
+                ensure_locker(user)
                 if created:
-                    Locker.objects.create(user=user)
                     _record_signup_consent(request, user)
+
+            if not user.is_active:
+                # The code was right, so clear the throttle -- but don't log in
+                # (the auth backend would reject the session on the next request).
+                otp_throttle.clear_after_login(email)
+                request.session.pop('pending_email', None)
+                request.session.pop('otp_session_token', None)
+                messages.error(request, _DEACTIVATED_MESSAGE)
+                return redirect('accounts:login')
 
             # Update supabase_id if not set
             if not user.supabase_id and result.user:
@@ -282,7 +293,7 @@ class VerifyOTPView(View):
                 left = otp_throttle.record_wrong_code(email)
                 if left == 0:
                     logger.warning(f'OTP cancelled after too many wrong attempts for {email} '
-                                   f'(last from {_client_ip(request)})')
+                                   f'(last from {get_client_ip(request)})')
                     messages.error(request, 'Too many wrong attempts, so this code has been cancelled '
                                             'for your security. Please request a new code.')
                     return redirect('accounts:login')
@@ -320,10 +331,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
         user = self.request.user
         
         # Get user's locker
-        try:
-            locker = user.locker
-        except Locker.DoesNotExist:
-            locker = Locker.objects.create(user=user)
+        locker = ensure_locker(user)
         
         # Get announcements
         from apps.content.services import get_active_announcements
@@ -544,7 +552,7 @@ class AccountDeletionRequestView(LoginRequiredMixin, View):
 
         request.user.deletion_requested_at = timezone.now()
         request.user.save(update_fields=['deletion_requested_at'])
-        logger.info(f"Secure action: AccountDeletionRequestView by {request.user.email} from {_client_ip(request)}")
+        logger.info(f"Secure action: AccountDeletionRequestView by {request.user.email} from {get_client_ip(request)}")
 
         try:
             delete_user_account(request.user)

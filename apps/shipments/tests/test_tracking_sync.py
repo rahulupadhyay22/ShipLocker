@@ -52,8 +52,9 @@ class TrackingSyncTests(TestCase):
         self.assertEqual(TrackingEvent.objects.filter(shipment=self.shipment).count(), 2)
 
     def test_new_scans_saved_even_when_status_unchanged(self):
-        self._sync(_result('in_transit', [_event('pickup', 5)]))
-        self._sync(_result('in_transit', [_event('pickup', 5), _event('arrived_facility', 1)]))
+        pickup = _event('pickup', 5)  # built once: two now()-based builds can straddle a second
+        self._sync(_result('in_transit', [pickup]))
+        self._sync(_result('in_transit', [pickup, _event('arrived_facility', 1)]))
         self.assertEqual(TrackingEvent.objects.filter(shipment=self.shipment).count(), 2)
 
     def test_resync_does_not_duplicate_events(self):
@@ -64,10 +65,14 @@ class TrackingSyncTests(TestCase):
 
     def test_tracking_number_signal_saves_events(self):
         result = _result('in_transit', [_event('pickup', 3)])
-        with patch.object(CarrierFactory, 'track_shipment', return_value=result):
+        with (
+            patch.object(CarrierFactory, 'track_shipment', return_value=result) as track,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             self.shipment.refresh_from_db()
             self.shipment.tracking_number = 'TRK999'
             self.shipment.save()
+            track.assert_not_called()  # carrier is called after commit, not during the save
         self.assertEqual(TrackingEvent.objects.filter(shipment=self.shipment).count(), 1)
 
 

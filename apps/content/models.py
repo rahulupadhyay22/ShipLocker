@@ -1,9 +1,10 @@
 """Content models for CMS functionality."""
 
 import uuid
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -268,9 +269,27 @@ class ShippingRate(models.Model):
             return f"{self.zone.name}: {self.min_weight}-{self.max_weight}kg = ₹{self.price}"
         return f"{self.zone.name}: {self.min_weight}-{self.max_weight}kg = ₹{self.price}/kg"
     
+    def clean(self):
+        """Slabs are looked up with min_weight <= w < max_weight and .first(),
+        so an inverted or overlapping slab silently prices some weights from
+        the wrong row (or none)."""
+        if self.min_weight is None or self.max_weight is None:
+            return
+        if self.min_weight >= self.max_weight:
+            raise ValidationError({'max_weight': 'Max weight must be greater than min weight.'})
+        if self.is_active and self.zone_id:
+            clash = (ShippingRate.objects
+                     .filter(zone_id=self.zone_id, service_type=self.service_type, is_active=True,
+                             min_weight__lt=self.max_weight, max_weight__gt=self.min_weight)
+                     .exclude(pk=self.pk).first())
+            if clash:
+                raise ValidationError(
+                    f'Overlaps the active {clash.get_service_type_display()} slab '
+                    f'{clash.min_weight}-{clash.max_weight} kg in this zone.')
+
     def calculate_price(self, weight):
-        """Calculate price for given weight."""
+        """Price for the given weight, in exact Decimal rounded half-up to the
+        paisa (float maths made e.g. 0.45 kg x 1111.10 come out at 499.99)."""
         if self.rate_type == 'fixed':
-            return float(self.price)
-        else:
-            return float(weight) * float(self.price)
+            return self.price
+        return (Decimal(str(weight)) * self.price).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)

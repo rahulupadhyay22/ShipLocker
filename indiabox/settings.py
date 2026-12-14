@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 from urllib.parse import urlparse
+from indiabox import log_redaction
+from indiabox.log_redaction import sentry_before_send
 
 # Load environment variables
 load_dotenv()
@@ -229,7 +231,11 @@ if SENTRY_DSN:
         environment=os.getenv('SENTRY_ENVIRONMENT', 'production' if not DEBUG else 'development'),
         traces_sample_rate=float(os.getenv('SENTRY_TRACES_SAMPLE_RATE', '0.0')),
         send_default_pii=False,
+        before_send=sentry_before_send,
     )
+
+# Mask emails / neutralise CR-LF in every log record (console and Sentry).
+log_redaction.install()
 
 # Custom User Model
 AUTH_USER_MODEL = 'accounts.User'

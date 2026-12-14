@@ -216,9 +216,14 @@ class Shipment(models.Model):
         ]
     
     def save(self, *args, **kwargs):
-        if not self.display_id:
+        if self.display_id:
+            return super().save(*args, **kwargs)
+        # Lock the user row and keep it until the insert (see Parcel.save):
+        # a user's first shipment had nothing to lock.
+        with transaction.atomic():
+            list(User.objects.select_for_update().filter(pk=self.user_id).values_list('pk', flat=True))
             self.display_id = generate_shipment_id(self.user)
-        super().save(*args, **kwargs)
+            super().save(*args, **kwargs)
     
     def __str__(self):
         return f"{self.display_id}"
@@ -261,7 +266,7 @@ class Shipment(models.Model):
             return Decimal('0.00')
         return self.consolidation_fee_standard - self.consolidation_fee
 
-    def refresh_shipping_discount(self):
+    def refresh_shipping_discount(self, save=True):
         """Recompute shipping_cost from shipping_cost_standard against the
         user's current locker plan — called on the detail page so an
         upgrade/downgrade after tier selection is reflected without the
@@ -276,7 +281,8 @@ class Shipment(models.Model):
         )
         if new_cost != self.shipping_cost:
             self.shipping_cost = new_cost
-            self.save(update_fields=['shipping_cost', 'updated_at'])
+            if save:  # save=False: display only (a GET must not write)
+                self.save(update_fields=['shipping_cost', 'updated_at'])
 
     @property
     def item_count(self):
@@ -345,6 +351,11 @@ class ShipmentItem(models.Model):
         verbose_name = 'Shipment Item'
         verbose_name_plural = 'Shipment Items'
         unique_together = ['shipment', 'parcel']
+        constraints = [
+            # A parcel ships once. The create view already excludes parcels
+            # with any shipment item; this is the database-level backstop.
+            models.UniqueConstraint(fields=['parcel'], name='uniq_shipmentitem_parcel'),
+        ]
     
     def __str__(self):
         return f"{self.parcel.display_id} in {self.shipment.display_id}"

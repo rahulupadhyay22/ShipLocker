@@ -75,51 +75,53 @@ class MyTrunkView(LoginRequiredMixin, View):
         else:
             locker_days_left = 0
 
-        items = []
-        for p in Parcel.objects.filter(locker=locker, status='action_required').prefetch_related('images'):
-            items.append({
-                'parcel': p, 'kind': 'action_required', 'status_label': 'Action Required',
-                'status_class': 'status-action', 'title': p.item_name or 'Unnamed Item',
-                'weight_kg': p.weight_kg, 'display_id': p.display_id, 'date': p.received_at,
-                'image': p.images.first(), 'pk': p.pk, 'days_left': locker_days_left,
-            })
-        for p in Parcel.objects.filter(locker=locker, status='approved').prefetch_related('images'):
-            items.append({
-                'parcel': p, 'kind': 'ready_to_ship', 'status_label': 'Ready to Ship',
-                'status_class': 'status-approved', 'title': p.item_name or 'Unnamed Item',
-                'weight_kg': p.weight_kg, 'display_id': p.display_id, 'date': p.received_at,
-                'image': p.images.first(), 'pk': p.pk, 'days_left': locker_days_left,
-            })
-        return_status_class = {
-            'completed': 'status-delivered', 'rejected': 'status-action',
-        }
-        for r in ReturnRequest.objects.filter(parcel__locker=locker).exclude(status='completed').select_related('parcel').prefetch_related('parcel__images'):
-            items.append({
-                'parcel': r.parcel, 'kind': 'returns', 'status_label': r.get_status_display(),
-                'status_class': return_status_class.get(r.status, 'status-pending'),
-                'title': r.parcel.item_name or r.parcel.tracking_number,
-                'weight_kg': r.parcel.weight_kg, 'display_id': r.parcel.display_id, 'date': r.requested_at,
-                'image': r.parcel.images.first(), 'pk': r.parcel.pk, 'days_left': locker_days_left,
-            })
-        discard_status_class = {'discarded': 'status-delivered'}
-        for d in DiscardRequest.objects.filter(parcel__locker=locker).exclude(status='discarded').select_related('parcel').prefetch_related('parcel__images'):
-            items.append({
-                'parcel': d.parcel, 'kind': 'discards', 'status_label': d.get_status_display(),
-                'status_class': discard_status_class.get(d.status, 'status-action'),
-                'title': d.parcel.item_name or d.parcel.tracking_number,
-                'weight_kg': d.parcel.weight_kg, 'display_id': d.parcel.display_id, 'date': d.requested_at,
-                'image': d.parcel.images.first(), 'pk': d.parcel.pk, 'days_left': locker_days_left,
-            })
-
-        items.sort(key=lambda i: i['date'] or timezone.now(), reverse=True)
-
         active_tab = request.GET.get('tab', 'ready_to_ship')
         if active_tab not in ('action_required', 'ready_to_ship', 'returns', 'discards'):
             active_tab = 'ready_to_ship'
-        items = [i for i in items if i['kind'] == active_tab]
+
+        # Only the tab being shown is loaded (it used to load all four and
+        # throw three away); the tab badges come from _get_locker_tab_counts.
+        items = []
+        if active_tab in ('action_required', 'ready_to_ship'):
+            status = 'action_required' if active_tab == 'action_required' else 'approved'
+            label, css = (('Action Required', 'status-action') if active_tab == 'action_required'
+                          else ('Ready to Ship', 'status-approved'))
+            for p in Parcel.objects.filter(locker=locker, status=status).prefetch_related('images'):
+                items.append({
+                    'parcel': p, 'kind': active_tab, 'status_label': label,
+                    'status_class': css, 'title': p.item_name or 'Unnamed Item',
+                    'weight_kg': p.weight_kg, 'display_id': p.display_id, 'date': p.received_at,
+                    'image': p.images.first(), 'pk': p.pk, 'days_left': locker_days_left,
+                })
+        elif active_tab == 'returns':
+            return_status_class = {
+                'completed': 'status-delivered', 'rejected': 'status-action',
+            }
+            for r in ReturnRequest.objects.filter(parcel__locker=locker).exclude(status='completed').select_related('parcel').prefetch_related('parcel__images'):
+                items.append({
+                    'parcel': r.parcel, 'kind': 'returns', 'status_label': r.get_status_display(),
+                    'status_class': return_status_class.get(r.status, 'status-pending'),
+                    'title': r.parcel.item_name or r.parcel.tracking_number,
+                    'weight_kg': r.parcel.weight_kg, 'display_id': r.parcel.display_id, 'date': r.requested_at,
+                    'image': r.parcel.images.first(), 'pk': r.parcel.pk, 'days_left': locker_days_left,
+                })
+        else:
+            discard_status_class = {'discarded': 'status-delivered'}
+            for d in DiscardRequest.objects.filter(parcel__locker=locker).exclude(status='discarded').select_related('parcel').prefetch_related('parcel__images'):
+                items.append({
+                    'parcel': d.parcel, 'kind': 'discards', 'status_label': d.get_status_display(),
+                    'status_class': discard_status_class.get(d.status, 'status-action'),
+                    'title': d.parcel.item_name or d.parcel.tracking_number,
+                    'weight_kg': d.parcel.weight_kg, 'display_id': d.parcel.display_id, 'date': d.requested_at,
+                    'image': d.parcel.images.first(), 'pk': d.parcel.pk, 'days_left': locker_days_left,
+                })
+
+        items.sort(key=lambda i: i['date'] or timezone.now(), reverse=True)
 
         paginator = Paginator(items, 20)
         page_obj = paginator.get_page(request.GET.get('page'))
+        from .utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [i['image'].image_path for i in page_obj if i['image']])
 
         context = {
             'page_obj': page_obj,
@@ -146,6 +148,8 @@ class ParcelDetailView(LoginRequiredMixin, DetailView):
         context = super().get_context_data(**kwargs)
 
         images = list(self.object.images.all())
+        from .utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [img.image_path for img in images])
         context['primary_image'] = images[0] if images else None
         context['earliest_image'] = images[-1] if images else None
 
@@ -174,72 +178,87 @@ class ParcelDetailView(LoginRequiredMixin, DetailView):
         return context
 
 
+def _apply_declaration(parcel, cleaned):
+    """Apply submitted declaration fields to parcel (in memory); return the
+    labels of required ones still empty. These feed the customs declaration:
+    the page marks them required, but that's only HTML -- enforce it here on
+    the resulting values (submitted now or already on file)."""
+    for field in ('item_name', 'item_price', 'category', 'customs_description'):
+        if cleaned[field] is not None:
+            setattr(parcel, field, cleaned[field])
+    return [label for field, label in (
+        ('item_name', 'Item name'),
+        ('category', 'Category'),
+        ('customs_description', 'Customs description'),
+    ) if not (getattr(parcel, field) or '').strip()]
+
+
 class ApproveParcelView(LoginRequiredMixin, View):
     """Handle parcel approval."""
-    
+
     def post(self, request, pk):
         from .forms import ParcelApprovalForm
+
+        # Strict schema, not sanitize-and-store: these values feed the
+        # customs declaration. ParcelApprovalForm wraps the same
+        # indiabox.validators calls -- see apps/locker/forms.py.
+        form = ParcelApprovalForm(request.POST, request.FILES)
+        if not form.is_valid():
+            messages.error(request, _first_form_error_message(form))
+            return redirect('locker:parcel_detail', pk=pk)
+        cleaned = form.cleaned_data
+
+        parcel = get_object_or_404(Parcel, pk=pk, locker=request.user.locker)
+        if parcel.status != 'action_required':
+            messages.error(request, 'This parcel cannot be approved.')
+            return redirect('locker:parcel_detail', pk=pk)
+        missing = _apply_declaration(parcel, cleaned)
+        if missing:  # before any upload: nothing to clean up
+            messages.error(request, f"Please fill in: {', '.join(missing)}")
+            return redirect('locker:parcel_detail', pk=pk)
+
+        # Upload the invoice (up to 5 MB) BEFORE taking the row lock, so the
+        # parcel isn't locked for the whole storage call. If approval is then
+        # refused under the lock, the uploaded file is deleted again.
+        invoice_path, upload_failed = None, False
+        if cleaned['invoice']:
+            try:
+                from .utils import upload_invoice
+                invoice_path = upload_invoice(
+                    file=cleaned['invoice'],
+                    locker_id=str(request.user.locker.locker_id),
+                    parcel_display_id=parcel.display_id,
+                    is_personal_shop=parcel.personal_shop_request.exists(),
+                )
+            except Exception:
+                logger.exception(f'Invoice upload failed for parcel {parcel.pk}')
+                upload_failed = True
+
+        def refuse(message):
+            if invoice_path:
+                from apps.accounts.services import delete_storage_file
+                delete_storage_file('invoices', invoice_path)
+            messages.error(request, message)
+            return redirect('locker:parcel_detail', pk=pk)
 
         with transaction.atomic():
             parcel = get_object_or_404(
                 Parcel.objects.select_for_update(), pk=pk, locker=request.user.locker
             )
-
-            if parcel.status != 'action_required':
-                messages.error(request, 'This parcel cannot be approved.')
-                return redirect('locker:parcel_detail', pk=pk)
-
-            # Update parcel with user's declaration -- strict schema, not
-            # sanitize-and-store: these values feed the customs declaration.
-            # ParcelApprovalForm wraps the same indiabox.validators calls this
-            # view used to make directly -- see apps/locker/forms.py.
-            form = ParcelApprovalForm(request.POST, request.FILES)
-            if not form.is_valid():
-                messages.error(request, _first_form_error_message(form))
-                return redirect('locker:parcel_detail', pk=pk)
-
-            cleaned = form.cleaned_data
-            if cleaned['item_name'] is not None:
-                parcel.item_name = cleaned['item_name']
-            if cleaned['item_price'] is not None:
-                parcel.item_price = cleaned['item_price']
-            if cleaned['category'] is not None:
-                parcel.category = cleaned['category']
-            if cleaned['customs_description'] is not None:
-                parcel.customs_description = cleaned['customs_description']
-
-            # These feed the customs declaration. The page marks them
-            # required, but that's only HTML -- enforce it here, on the
-            # parcel's resulting values (submitted now or already on file).
-            missing = [label for field, label in (
-                ('item_name', 'Item name'),
-                ('category', 'Category'),
-                ('customs_description', 'Customs description'),
-            ) if not (getattr(parcel, field) or '').strip()]
+            if parcel.status != 'action_required':  # changed while uploading
+                return refuse('This parcel cannot be approved.')
+            missing = _apply_declaration(parcel, cleaned)  # re-check on the locked row
             if missing:
-                messages.error(request, f"Please fill in: {', '.join(missing)}")
-                return redirect('locker:parcel_detail', pk=pk)
+                return refuse(f"Please fill in: {', '.join(missing)}")
 
-            # Handle invoice upload
-            invoice_file = cleaned['invoice']
-            if invoice_file:
-                try:
-                    from .utils import upload_invoice
-                    invoice_url = upload_invoice(
-                        file=invoice_file,
-                        locker_id=str(request.user.locker.locker_id),
-                        parcel_display_id=parcel.display_id,
-                        is_personal_shop=parcel.personal_shop_request.exists(),
-                    )
-                    parcel.invoice_url = invoice_url
-                except Exception:
-                    logger.exception(f'Invoice upload failed for parcel {parcel.pk}')
-                    messages.warning(request, 'Invoice upload failed. Parcel still approved.')
-
+            if invoice_path:
+                parcel.invoice_url = invoice_path
             parcel.status = 'approved'
             parcel.approved_at = timezone.now()
             parcel.save()
 
+        if upload_failed:
+            messages.warning(request, 'Invoice upload failed. Parcel still approved.')
         messages.success(request, f'Parcel {parcel.tracking_number} approved and ready to ship!')
         return redirect('locker:ready_to_ship')
 

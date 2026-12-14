@@ -2,9 +2,8 @@
 Management command to mark abandoned pending payments as failed.
 
 CreatePaymentOrderView only treats a pending Payment as "reusable" for 30
-minutes (apps/payments/views.py) and the Razorpay order itself now carries a
-matching expire_by (apps/payments/services.py), but neither of those actually
-touch the Payment row in our own database -- a payment nobody completes stays
+minutes (apps/payments/views.py); Razorpay orders carry no expire_by (it made
+order creation fail, see apps/payments/services.py). Neither touches the Payment row in our own database -- a payment nobody completes stays
 status='pending' forever otherwise. This sweeps those up.
 
 Usage:

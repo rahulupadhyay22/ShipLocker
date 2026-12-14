@@ -1,6 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from django.utils.html import format_html
+from django.utils.safestring import mark_safe
 from unfold.admin import ModelAdmin, StackedInline
 from unfold.forms import AdminPasswordChangeForm, UserChangeForm, UserCreationForm
 from unfold.decorators import display
@@ -33,10 +34,10 @@ class UserAdmin(BaseUserAdmin, ModelAdmin):
     )
     
     def locker_id_display(self, obj):
-        try:
-            return format_html('<code>{}</code>', obj.locker.locker_id)
-        except Exception:
-            return format_html('<span style="color:#9CA3AF;">No locker</span>')
+        locker = getattr(obj, 'locker', None) if obj else None  # only RelatedObjectDoesNotExist -> None
+        if locker is None:
+            return mark_safe('<span style="color:#9CA3AF;">No locker</span>')
+        return format_html('<code>{}</code>', locker.locker_id)
     locker_id_display.short_description = 'Locker ID'
 
     def has_delete_permission(self, request, obj=None):

@@ -244,6 +244,27 @@ def _signed_url(bucket_name: str, file_path: str, expires_in: int, reuse: bool =
         return ''
 
 
+def prefetch_signed_urls(bucket_name: str, file_paths, expires_in: int = FILE_URL_TTL):
+    """Sign every not-yet-cached path in ONE storage request and cache the
+    results, so the per-image _signed_url() calls that follow (while the page
+    renders) are cache hits instead of one storage round-trip each."""
+    keys = {p: f'{_CACHE_PREFIX}:{bucket_name}:{expires_in}:{p}' for p in set(file_paths) if p}
+    if not keys:
+        return
+    cached = cache.get_many(list(keys.values()))
+    missing = [p for p, k in keys.items() if k not in cached]
+    if not missing:
+        return
+    try:
+        results = SupabaseStorage().get_signed_urls(bucket_name, missing, expires_in)
+    except Exception as e:
+        logger.warning(f'Batch signed URL generation failed for {bucket_name}: {e}')
+        return  # each image falls back to its own request
+    cache.set_many({keys[r['path']]: r['signedURL'] for r in results
+                    if r.get('path') in keys and r.get('signedURL') and not r.get('error')},
+                   expires_in // 2)
+
+
 def get_signed_url(bucket_name: str, file_path: str, expires_in: int = FILE_URL_TTL) -> str:
     """Signed URL for any private bucket file (default 1 hour)."""
     return _signed_url(bucket_name, file_path, expires_in)

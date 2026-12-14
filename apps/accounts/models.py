@@ -1,7 +1,7 @@
 import secrets
 import uuid
 from decimal import Decimal, ROUND_HALF_UP
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.conf import settings
 from django.utils import timezone
@@ -90,6 +90,29 @@ def generate_locker_id():
     raise ValueError("Unable to generate unique locker ID after 10 attempts")
 
 
+def ensure_locker(user):
+    """The user's Locker, created if missing (admin/createsuperuser users
+    have none, and most customer views read request.user.locker).
+
+    generate_locker_id checks then inserts, so a concurrent signup can take
+    the same ID first; and two requests can both create this user's locker.
+    Both surface as IntegrityError: reuse the other request's locker, or
+    retry with a fresh ID."""
+    try:
+        return user.locker  # free when LockerCacheMiddleware already loaded it
+    except Locker.DoesNotExist:
+        pass
+    for _ in range(3):
+        try:
+            with transaction.atomic():
+                return Locker.objects.create(user=user)
+        except IntegrityError:
+            existing = Locker.objects.filter(user=user).first()
+            if existing:
+                return existing
+    raise IntegrityError(f"Could not create a locker for user {user.pk}")
+
+
 class Locker(models.Model):
     """Virtual locker assigned to each user."""
 
@@ -110,6 +133,10 @@ class Locker(models.Model):
     premium_expires_at = models.DateField(
         null=True, blank=True,
         help_text="Date the current Premium subscription term ends. Null for Free-plan lockers."
+    )
+    renewal_reminder_sent_for = models.DateField(
+        null=True, blank=True, editable=False,
+        help_text="premium_expires_at the renewal reminder was sent for (a renewal changes the date, re-arming it)."
     )
     premium_savings_amount = models.DecimalField(
         max_digits=10, decimal_places=2, default=Decimal('0.00'),
@@ -375,6 +402,18 @@ class ConsentRecord(models.Model):
         verbose_name = 'Consent Record'
         verbose_name_plural = 'Consent Records'
         ordering = ['-consented_at']
+
+    def save(self, *args, **kwargs):
+        # GenericIPAddressField is an inet column on Postgres: a non-IP value
+        # (e.g. 'unknown' from get_client_ip, or a forged X-Forwarded-For)
+        # made the insert fail -- after the KYC document row was written.
+        if self.ip_address:
+            import ipaddress
+            try:
+                ipaddress.ip_address(self.ip_address)
+            except ValueError:
+                self.ip_address = None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.user.email} — {self.get_consent_type_display()} (v{self.policy_version})"

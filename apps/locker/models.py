@@ -176,9 +176,15 @@ class Parcel(models.Model):
         ]
     
     def save(self, *args, **kwargs):
-        if not self.display_id:
+        if self.display_id:
+            return super().save(*args, **kwargs)
+        # Lock the locker row and keep it until the insert: the generator's
+        # own lock ended before the insert, and a locker's first parcel had
+        # no row to lock, so two concurrent creates could pick the same ID.
+        with transaction.atomic():
+            list(Locker.objects.select_for_update().filter(pk=self.locker_id).values_list('pk', flat=True))
             self.display_id = generate_parcel_id(self.locker)
-        super().save(*args, **kwargs)
+            super().save(*args, **kwargs)
     
     def __str__(self):
         return f"{self.display_id}"

@@ -4,7 +4,10 @@ from apps.notifications.models import AppSettings
 
 
 def app_settings(request):
-    """Make AppSettings available in all templates as 'app_settings'."""
+    """Template-wide values derived from AppSettings. The AppSettings object
+    itself is deliberately NOT exposed: it holds decrypted secrets (Razorpay,
+    Supabase service-role key) and no template needs it -- add a specific
+    field here instead if one ever does."""
     try:
         settings = AppSettings.get_settings()
     except Exception:
@@ -16,7 +19,6 @@ def app_settings(request):
         whatsapp_number = settings.support_phone.replace('+', '').replace(' ', '').replace('-', '')
 
     return {
-        'app_settings': settings,
         'whatsapp_link': whatsapp_number,
         'base_template': 'base.html' if request.user.is_authenticated else 'public_base.html',
     }

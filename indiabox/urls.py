@@ -84,10 +84,10 @@ def robots_txt(request):
         "Disallow: /kyc/",
         "Disallow: /payments/",
         "Disallow: /personal-shop/",
-        "Disallow: /manage-rb-panel/",
+        # Not the admin path: robots.txt is public, listing it advertises it.
         "",
     ]
-    return HttpResponse("\\n".join(lines), content_type="text/plain")
+    return HttpResponse("\n".join(lines), content_type="text/plain")
 
 
 urlpatterns = [

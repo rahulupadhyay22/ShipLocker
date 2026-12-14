@@ -408,7 +408,7 @@ class PersonalShopQuotation(models.Model):
         )
         return discount
 
-    def refresh_service_fee_discount(self):
+    def refresh_service_fee_discount(self, save=True):
         """Recompute service_fee_amount/total_amount from service_fee_standard_amount
         against the request's *current* locker plan. No-op once status != 'pending'
         (locked historical charge) or quotation_type != 'purchase' (fee unused).
@@ -427,7 +427,8 @@ class PersonalShopQuotation(models.Model):
         self.service_fee_amount = new_fee
         subtotal = sum((item.line_total for item in self.line_items.all()), start=Decimal('0'))
         self.total_amount = subtotal + self.domestic_shipping_amount + self.service_fee_amount + self.payment_gateway_charge
-        self.save(update_fields=['service_fee_amount', 'total_amount'])
+        if save:  # save=False: display only (a GET must not write)
+            self.save(update_fields=['service_fee_amount', 'total_amount'])
 
     @property
     def is_refundable(self):

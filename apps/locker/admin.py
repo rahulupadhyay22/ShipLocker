@@ -138,7 +138,13 @@ class ParcelAdmin(ModelAdmin):
         Prevents N+1 queries for trunk_id, customer_name, and storage_info columns.
         Without this: 51 queries for 25 rows → with this: 2 queries.
         """
-        return super().get_queryset(request).select_related('locker', 'locker__user')
+        from django.db.models import Prefetch
+        from .services.batch_billing import OPEN_BATCH_STATUSES
+        # storage_info used to run get_open_batch() once per row; load every
+        # listed locker's open batch in one extra query instead.
+        return super().get_queryset(request).select_related('locker', 'locker__user').prefetch_related(
+            Prefetch('locker__batches', queryset=Batch.objects.filter(batch_status__in=OPEN_BATCH_STATUSES),
+                     to_attr='open_batches'))
 
     @display(
         description='Status',
@@ -179,7 +185,11 @@ class ParcelAdmin(ModelAdmin):
             return '-'
         days = (timezone.now() - obj.received_at).days
 
-        batch = get_open_batch(obj.locker)
+        open_batches = getattr(obj.locker, 'open_batches', None)
+        if open_batches is not None:  # prefetched by get_queryset
+            batch = open_batches[0] if open_batches else None
+        else:
+            batch = get_open_batch(obj.locker)
         if batch is None or batch.free_storage_end_date is None:
             if batch is not None and batch.batch_status == 'active_chargeable':
                 return format_html('<span style="color:#EF4444;font-weight:600;">{}d (overdue)</span>', days)
