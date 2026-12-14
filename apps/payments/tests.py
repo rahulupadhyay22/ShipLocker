@@ -1411,3 +1411,78 @@ class StorageOnlyPaymentOnPaidShipmentTests(TestCase):
         self.assertEqual(charge.status, 'paid')                     # storage still settled
         self.assertEqual(locker.premium_savings_amount, savings_after_first)
         self.assertEqual(shipment.paid_at, paid_at_after_first)
+
+
+class PaymentAdminAuditTests(TestCase):
+    """Money #3: money fields locked after creation, every money action
+    audited in AdminLog, financial rows not deletable, refunds closable."""
+
+    def setUp(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from apps.payments.admin import PaymentAdmin, BatchChargeAdmin
+        self.admin_user = User.objects.create(email='ops@example.com', is_active=True, is_staff=True, is_superuser=True)
+        self.customer = User.objects.create(email='cust-audit@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.customer)
+        self.pa = PaymentAdmin(Payment, site)
+        self.ba = BatchChargeAdmin(BatchCharge, site)
+        self.pa.message_user = lambda *a, **k: None
+        self.ba.message_user = lambda *a, **k: None
+        self.request = RequestFactory().post('/', REMOTE_ADDR='10.1.2.3')
+        self.request.user = self.admin_user
+
+    def _logs(self):
+        from apps.content.models import AdminLog
+        return AdminLog.objects.filter(user=self.admin_user)
+
+    def test_money_fields_read_only_on_existing_payment_but_not_on_add(self):
+        p = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='pending')
+        locked = set(self.pa.get_readonly_fields(self.request, p))
+        for field in ('amount', 'currency', 'status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at'):
+            self.assertIn(field, locked)
+        self.assertNotIn('amount', self.pa.get_readonly_fields(self.request, None))
+
+    def test_mark_captured_and_failed_are_audited(self):
+        p1 = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='pending',
+                                    payment_type='storage_batch')
+        p2 = Payment.objects.create(user=self.customer, amount=Decimal('50.00'), status='pending')
+        self.pa.mark_captured(self.request, Payment.objects.filter(pk=p1.pk))
+        self.pa.mark_failed(self.request, Payment.objects.filter(pk=p2.pk))
+        p2.refresh_from_db()
+        self.assertEqual(p2.status, 'failed')
+        details = ' '.join(self._logs().values_list('details', flat=True))
+        self.assertEqual(self._logs().count(), 2)
+        self.assertIn(p1.display_id, details)
+        self.assertIn(p2.display_id, details)
+        self.assertTrue(all(l.ip_address == '10.1.2.3' for l in self._logs()))
+
+    def test_waive_is_audited_and_financial_rows_cannot_be_deleted(self):
+        charge = _make_batch_charge(self.locker, amount=Decimal('40.00'), amount_standard=None)
+        self.ba.waive_charges(self.request, BatchCharge.objects.filter(pk=charge.pk))
+        charge.refresh_from_db()
+        self.assertEqual(charge.status, 'waived')
+        self.assertEqual(self._logs().count(), 1)
+        self.assertFalse(self.ba.has_delete_permission(self.request, charge))
+        self.assertFalse(self.pa.has_delete_permission(self.request))
+        self.assertNotIn('remove_charges', self.ba.get_actions(self.request))
+
+    def test_mark_refunded_closes_out_flagged_payment(self):
+        from apps.payments.admin import RefundRequiredFilter
+        full = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='captured',
+                                      failure_reason='REFUND REQUIRED: x', refund_id='rfnd_1',
+                                      refund_amount=Decimal('100.00'))
+        part = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='captured',
+                                      failure_reason='REFUND REQUIRED: storage', refund_id='rfnd_2',
+                                      refund_amount=Decimal('30.00'))
+        no_id = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='captured',
+                                       failure_reason='REFUND REQUIRED: y')
+        self.pa.mark_refunded(self.request, Payment.objects.filter(pk__in=[full.pk, part.pk, no_id.pk]))
+        for p in (full, part, no_id):
+            p.refresh_from_db()
+        self.assertEqual(full.status, 'refunded')
+        self.assertEqual(part.status, 'partially_refunded')
+        self.assertEqual(no_id.status, 'captured')          # refund id required
+        self.assertEqual(self._logs().count(), 2)
+
+        f = RefundRequiredFilter(self.request, {'refund_required': ['yes']}, Payment, self.pa)
+        self.assertEqual(list(f.queryset(self.request, Payment.objects.all())), [no_id])
