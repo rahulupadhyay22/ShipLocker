@@ -22,5 +22,7 @@ services:
         sync: false
       - key: DATABASE_URL
         sync: false
+      - key: REDIS_URL  # required when DEBUG=False (shared rate-limit cache)
+        sync: false
       - key: LOCKER_ADDRESS
         value: "Unit 402, Warehouse Zone, Mumbai, India"

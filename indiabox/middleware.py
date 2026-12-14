@@ -13,15 +13,17 @@ class RateLimitMiddleware:
     """Rate limiting middleware, tiered by endpoint sensitivity.
 
     Thresholds come from settings.RATE_LIMIT_SETTINGS (env-configurable).
-    'auth' routes are checked per-IP AND per-account, with exponential
-    backoff lockouts on repeat abuse; 'public'/'authenticated' routes use a
-    plain fixed window per-IP.
+    'auth'/'otp_verify' routes get exponential-backoff lockouts on repeat
+    abuse; 'public'/'authenticated' routes use a plain fixed window. All
+    limits here are per IP only: a per-email hard lockout let anyone lock a
+    victim out by typing their email. Per-email OTP limits live in
+    apps/accounts/otp_throttle.py and never lock the owner out.
     """
 
     # path prefix -> category key in settings.RATE_LIMIT_SETTINGS
     PATH_CATEGORIES = {
         '/accounts/login/': 'auth',
-        '/accounts/verify-otp/': 'auth',
+        '/accounts/verify-otp/': 'otp_verify',
         '/accounts/login/google/': 'auth',
         '/shipping-calculator/': 'public',
         '/kyc/upload/': 'authenticated',
@@ -65,28 +67,14 @@ class RateLimitMiddleware:
         limits = settings.RATE_LIMIT_SETTINGS[category]
         ip = self._get_client_ip(request)
 
-        keys = [f"rl:{category}:{path}:ip:{ip}"]
-        if category == 'auth':
-            if path == '/accounts/verify-otp/':
-                # VerifyOTPView checks the OTP against the session's email and
-                # ignores any POSTed one -- key on that, or an extra random
-                # 'email' field gives every guess a fresh counter.
-                account = (request.session.get('pending_email') or '').strip().lower()
-            else:
-                account = request.POST.get('email', '').strip().lower()
-            if account:
-                keys.append(f"rl:{category}:{path}:acct:{account}")
+        return self._check_one(f"rl:{category}:{path}:ip:{ip}", limits)
 
-        # any tripped key (IP or account) blocks the request
-        for key in keys:
-            if not self._check_one(key, limits, category):
-                return False
-        return True
-
-    def _check_one(self, key, limits, category):
-        """Fixed-window counter; 'auth' category adds exponential-backoff lockout."""
+    def _check_one(self, key, limits):
+        """Fixed-window counter; categories with backoff settings add an
+        exponential-backoff lockout."""
+        has_lockout = 'backoff_base' in limits
         lockout_key = f"{key}:lockout"
-        if category == 'auth' and cache.get(lockout_key):
+        if has_lockout and cache.get(lockout_key):
             return False
 
         attempts = cache.get(key, 0) + 1
@@ -94,7 +82,7 @@ class RateLimitMiddleware:
         if attempts <= limits['max_attempts']:
             return True
 
-        if category == 'auth':
+        if has_lockout:
             violations_key = f"{key}:violations"
             violations = cache.get(violations_key, 0) + 1
             backoff_max = limits['backoff_max']

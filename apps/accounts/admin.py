@@ -60,6 +60,13 @@ class LockerAdmin(ModelAdmin):
     readonly_fields = ['locker_id', 'created_at']
     raw_id_fields = ['user']
 
+    def has_delete_permission(self, request, obj=None):
+        # Deleting a Locker cascades away its Parcels (goods physically held
+        # in the warehouse), storage Batches and TrunkAssist requests. Like
+        # UserAdmin, the only sanctioned removal is account_deletion's
+        # anonymize-in-place flow, which keeps the Locker row.
+        return False
+
     def parcel_count(self, obj):
         count = obj.parcels.count()
         return format_html('<strong>{}</strong>', count)

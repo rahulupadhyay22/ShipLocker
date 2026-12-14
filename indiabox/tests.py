@@ -4,7 +4,7 @@ import time
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, RequestFactory, override_settings
+from django.test import SimpleTestCase, TestCase, RequestFactory, override_settings
 
 from indiabox.middleware import RateLimitMiddleware
 from indiabox.validators import (
@@ -16,6 +16,7 @@ from indiabox.circuit_breaker import CircuitBreaker, CircuitOpenError
 
 @override_settings(RATE_LIMIT_SETTINGS={
     'auth': {'max_attempts': 2, 'window': 300, 'backoff_base': 10, 'backoff_max': 100},
+    'otp_verify': {'max_attempts': 4, 'window': 300, 'backoff_base': 10, 'backoff_max': 100},
     'public': {'max_attempts': 2, 'window': 300},
     'authenticated': {'max_attempts': 2, 'window': 300},
 })
@@ -35,14 +36,24 @@ class RateLimitMiddlewareTests(TestCase):
             self.assertTrue(self.mw._check(self._post('/accounts/login/', 'a@x.com'), '/accounts/login/', 'auth'))
         self.assertFalse(self.mw._check(self._post('/accounts/login/', 'a@x.com'), '/accounts/login/', 'auth'))
 
-    def test_auth_per_account_blocks_even_from_new_ip(self):
+    def test_email_alone_never_blocks_a_different_ip(self):
+        # An attacker exhausting their own IP must not lock the victim's
+        # email out (per-email limits are soft: apps/accounts/otp_throttle.py).
         req = self._post('/accounts/login/', 'shared@x.com')
         req.META['REMOTE_ADDR'] = '1.1.1.1'
-        for _ in range(2):
-            self.assertTrue(self.mw._check(req, '/accounts/login/', 'auth'))
+        for _ in range(3):
+            self.mw._check(req, '/accounts/login/', 'auth')
+        self.assertFalse(self.mw._check(req, '/accounts/login/', 'auth'))
         req2 = self._post('/accounts/login/', 'shared@x.com')
         req2.META['REMOTE_ADDR'] = '2.2.2.2'
-        self.assertFalse(self.mw._check(req2, '/accounts/login/', 'auth'))
+        self.assertTrue(self.mw._check(req2, '/accounts/login/', 'auth'))
+
+    def test_otp_verify_has_its_own_higher_ip_limit_with_lockout(self):
+        req = self._post('/accounts/verify-otp/')
+        for _ in range(4):
+            self.assertTrue(self.mw._check(req, '/accounts/verify-otp/', 'otp_verify'))
+        self.assertFalse(self.mw._check(req, '/accounts/verify-otp/', 'otp_verify'))
+        self.assertTrue(cache.get('rl:otp_verify:/accounts/verify-otp/:ip:127.0.0.1:lockout'))
 
     def test_auth_lockout_backs_off_exponentially(self):
         req = self._post('/accounts/login/', 'b@x.com')
@@ -327,6 +338,7 @@ class ClientIpTests(TestCase):
 
 @override_settings(RATE_LIMIT_SETTINGS={
     'auth': {'max_attempts': 5, 'window': 300, 'backoff_base': 60, 'backoff_max': 3600},
+    'otp_verify': {'max_attempts': 10, 'window': 300, 'backoff_base': 60, 'backoff_max': 3600},
     'public': {'max_attempts': 30, 'window': 3600},
     'authenticated': {'max_attempts': 50, 'window': 3600},
 })
@@ -342,23 +354,21 @@ class OtpBruteForceTests(TestCase):
         session['otp_session_token'] = 'tok'
         session.save()
 
-    def test_extra_email_field_does_not_reset_verify_counter(self):
+    def test_five_wrong_guesses_cancel_the_code_even_from_many_ips(self):
+        # Rotating real IPs and adding a random 'email' field must not buy
+        # more guesses: the per-code limit is keyed on the session's email.
         from unittest.mock import patch
         from supabase_auth.errors import AuthApiError
         self._start_otp_session()
-        codes = []
         with patch('apps.accounts.services.SupabaseAuth.__init__', return_value=None), \
                 patch('apps.accounts.services.SupabaseAuth.verify_otp',
-                      side_effect=AuthApiError('invalid', 403, 'otp_expired')):
-            for i in range(7):
-                resp = self.client.post('/accounts/verify-otp/', {
+                      side_effect=AuthApiError('invalid', 403, 'otp_expired')) as verify:
+            for i in range(8):
+                self.client.post('/accounts/verify-otp/', {
                     'otp': f'{100000 + i}', 'otp_session_token': 'tok',
-                    'email': f'random{i}@example.com',  # attacker's counter-reset trick
-                    # rotate the spoofable part of XFF too
+                    'email': f'random{i}@example.com',
                 }, HTTP_X_FORWARDED_FOR=f'6.6.6.{i}, 203.0.113.{i}')
-                codes.append(resp.status_code)
-        self.assertEqual(codes[:5], [200] * 5)
-        self.assertEqual(codes[5:], [403, 403])
+        self.assertEqual(verify.call_count, 5)
 
     def test_rotating_spoofed_xff_does_not_reset_ip_counter(self):
         from unittest.mock import patch
@@ -371,3 +381,45 @@ class OtpBruteForceTests(TestCase):
                 codes.append(resp.status_code)
         self.assertNotIn(403, codes[:5])
         self.assertEqual(codes[5:], [403, 403])
+
+
+class ProductionRequiresRedisTests(SimpleTestCase):
+    """With DEBUG=False the app must refuse to start without REDIS_URL:
+    the per-process LocMemCache fallback splits every rate-limit counter
+    across gunicorn workers. Run in a subprocess because settings are read
+    once at import."""
+
+    def _load_settings(self, **env):
+        import os
+        import subprocess
+        import sys
+        from django.conf import settings
+        base = dict(os.environ, DEBUG='False', SECRET_KEY='test-secret', REDIS_URL='',
+                    DATABASE_URL='', DATABASE_POOLER_URL='', SUPABASE_POOLER_URL='', ALLOW_NO_REDIS='')
+        base.update(env)
+        return subprocess.run(
+            [sys.executable, '-c', 'import django; django.setup(); from django.conf import settings; '
+                                   'print(settings.CACHES["default"]["BACKEND"])'],
+            env=dict(base, DJANGO_SETTINGS_MODULE='indiabox.settings'),
+            cwd=str(settings.BASE_DIR), capture_output=True, text=True, timeout=120,
+        )
+
+    def test_production_without_redis_refuses_to_start(self):
+        result = self._load_settings()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('REDIS_URL environment variable must be set', result.stderr)
+
+    def test_explicit_override_allows_locmem(self):
+        result = self._load_settings(ALLOW_NO_REDIS='true')
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn('LocMemCache', result.stdout)
+
+    def test_debug_still_allows_locmem(self):
+        result = self._load_settings(DEBUG='True')
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn('LocMemCache', result.stdout)
+
+    def test_production_with_redis_url_uses_redis(self):
+        result = self._load_settings(REDIS_URL='redis://localhost:6379/0')
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn('RedisCache', result.stdout)

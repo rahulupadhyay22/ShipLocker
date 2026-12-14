@@ -20,6 +20,7 @@ not an engineering one — flagged for lawyer review, not decided here.
 """
 import logging
 import uuid
+from functools import partial
 
 from django.db import transaction
 from django.utils import timezone
@@ -35,7 +36,28 @@ class DeletionBlocked(Exception):
     """Raised when a precondition stops account deletion from proceeding."""
 
 
+# A parcel in any other status is still physically in (or on its way back
+# out of) the warehouse; deleting its row would lose the record of goods we
+# are holding.
+PARCEL_DONE_STATUSES = ('shipped', 'returned', 'discarded')
+# Draft shipments hold nothing physical (their parcels are still 'approved'
+# and caught above); every other non-final shipment is in progress.
+SHIPMENT_DONE_STATUSES = ('draft', 'delivered', 'returned', 'cancelled')
+
+
 def _check_preconditions(locker):
+    from apps.shipments.models import Shipment
+
+    if Parcel.objects.filter(locker=locker).exclude(status__in=PARCEL_DONE_STATUSES).exists():
+        raise DeletionBlocked(
+            'You still have parcels in your locker. Please ship, return or discard them '
+            'before deleting your account.'
+        )
+    if Shipment.objects.filter(user=locker.user).exclude(status__in=SHIPMENT_DONE_STATUSES).exists():
+        raise DeletionBlocked(
+            'You have a shipment in progress. You can delete your account once it has been '
+            'delivered, returned or cancelled.'
+        )
     if BatchCharge.objects.filter(batch__locker=locker, status='pending').exists():
         raise DeletionBlocked(
             'This account has an unpaid storage charge. Please settle it before requesting deletion.'
@@ -57,14 +79,17 @@ def delete_user_account(user):
     kyc_count = KYCDocument.objects.filter(user=user).count()
     address_count = SavedAddress.objects.filter(user=user).count()
 
-    # post_delete signals on KYCDocument/ParcelImage already clean up the
-    # matching Supabase Storage files (see apps/accounts/signals.py,
-    # apps/locker/signals.py) — no need to duplicate that here.
+    # post_delete signals on KYCDocument/ParcelImage clean up the matching
+    # Supabase Storage files (see apps/accounts/signals.py,
+    # apps/locker/signals.py) — deferred to after commit, so a rollback here
+    # never leaves restored rows pointing at deleted files.
     KYCDocument.objects.filter(user=user).delete()
     SavedAddress.objects.filter(user=user).delete()
 
     parcels_deleted = 0
     if locker is not None:
+        # Only returned/discarded parcels reach here (anything still in the
+        # warehouse blocked deletion above); shipped ones stay with their shipment.
         never_shipped = Parcel.objects.filter(locker=locker).exclude(shipment_items__isnull=False)
         parcels_deleted = never_shipped.count()
         never_shipped.delete()  # cascades ParcelImage/ReturnRequest/DiscardRequest
@@ -88,32 +113,38 @@ def delete_user_account(user):
         locker.is_active = False
         locker.save(update_fields=['is_active'])
 
-    supabase_auth_deleted = False
     if supabase_id:
-        try:
-            from apps.accounts.services import get_supabase_client
-            get_supabase_client().auth.admin.delete_user(supabase_id)
-            supabase_auth_deleted = True
-        except Exception:
-            # Caught (not re-raised) so a Supabase outage never rolls back the
-            # DB-side anonymization that already succeeded. But the original
-            # email can still request a fresh OTP against the still-live
-            # Supabase Auth identity and recreate an account until this is
-            # cleaned up by hand — logged loudly, not swallowed silently.
-            logger.exception(
-                f"Supabase Auth deletion failed for anonymized user {user.pk} "
-                f"(supabase_id={supabase_id}). Manual cleanup required in the Supabase dashboard."
-            )
+        # Only once the anonymization is committed: deleting the login
+        # identity first and then rolling back would leave a restored
+        # account that can never sign in again.
+        transaction.on_commit(partial(_delete_supabase_identity, user.pk, supabase_id))
 
     logger.info(
         f"Account deletion completed: user={user.pk} kyc_docs={kyc_count} "
         f"addresses={address_count} never_shipped_parcels={parcels_deleted} "
-        f"supabase_auth_deleted={supabase_auth_deleted}"
+        f"supabase_auth_deletion_scheduled={bool(supabase_id)}"
     )
 
     return {
         'kyc_documents_deleted': kyc_count,
         'addresses_deleted': address_count,
         'parcels_deleted': parcels_deleted,
-        'supabase_auth_deleted': supabase_auth_deleted,
+        'supabase_auth_deletion_scheduled': bool(supabase_id),
     }
+
+
+def _delete_supabase_identity(user_pk, supabase_id):
+    """Runs after the anonymization commits. Never raises: the DB side is
+    already final, so a Supabase outage must not surface as an error page.
+    But the original email can still request a fresh OTP against the
+    still-live Supabase Auth identity and recreate an account until this is
+    cleaned up by hand — logged loudly, not swallowed silently."""
+    try:
+        from apps.accounts.services import get_supabase_client
+        get_supabase_client().auth.admin.delete_user(supabase_id)
+        logger.info(f"Supabase Auth identity deleted for anonymized user {user_pk}")
+    except Exception:
+        logger.exception(
+            f"Supabase Auth deletion failed for anonymized user {user_pk} "
+            f"(supabase_id={supabase_id}). Manual cleanup required in the Supabase dashboard."
+        )

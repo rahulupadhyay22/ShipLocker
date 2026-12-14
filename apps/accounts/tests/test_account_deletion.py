@@ -37,11 +37,11 @@ class DeleteUserAccountTests(TestCase):
 
     def test_never_shipped_parcel_is_deleted_but_shipped_parcel_is_retained(self):
         user, locker = _make_user_with_locker()
-        never_shipped = Parcel.objects.create(locker=locker, item_name='never shipped')
-        shipped = Parcel.objects.create(locker=locker, item_name='shipped')
+        never_shipped = Parcel.objects.create(locker=locker, item_name='never shipped', status='returned')
+        shipped = Parcel.objects.create(locker=locker, item_name='shipped', status='shipped')
         shipment = Shipment.objects.create(
             user=user, shipment_type='international', recipient_name='R', recipient_phone='1',
-            address_line1='a', city='c', state='s', postal_code='1',
+            address_line1='a', city='c', state='s', postal_code='1', status='delivered',
         )
         ShipmentItem.objects.create(shipment=shipment, parcel=shipped)
 
@@ -166,3 +166,171 @@ class AccountDataExportViewTests(TestCase):
     def test_requires_login(self):
         response = self.client.get(reverse('accounts:data_export'))
         self.assertNotEqual(response.status_code, 200)
+
+
+class DeletionBlockedByWarehouseGoodsTests(TestCase):
+    """Parcels still physically held, and shipments still in progress, must
+    block deletion (and nothing may be changed when they do)."""
+
+    def _shipment(self, user, status):
+        return Shipment.objects.create(
+            user=user, shipment_type='international', recipient_name='R', recipient_phone='1',
+            address_line1='a', city='c', state='s', postal_code='1', status=status,
+        )
+
+    def _assert_blocked(self, user, parcel=None):
+        with self.assertRaises(DeletionBlocked):
+            delete_user_account(user)
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertEqual(user.email, 'deleteme@example.com')
+        if parcel is not None:
+            self.assertTrue(Parcel.objects.filter(pk=parcel.pk).exists())
+
+    def test_each_in_warehouse_parcel_status_blocks(self):
+        for i, status in enumerate(['pending', 'action_required', 'approved', 'return_requested',
+                                    'return_approved', 'discard_requested']):
+            with self.subTest(status=status):
+                user, locker = _make_user_with_locker(email='deleteme@example.com')
+                parcel = Parcel.objects.create(locker=locker, item_name='held', status=status)
+                self._assert_blocked(user, parcel)
+                User.objects.filter(pk=user.pk).delete()
+
+    def test_finished_parcels_do_not_block(self):
+        user, locker = _make_user_with_locker()
+        for status in ('returned', 'discarded'):
+            Parcel.objects.create(locker=locker, item_name=status, status=status)
+        delete_user_account(user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_shipment_in_progress_blocks(self):
+        for status in ['declaration_pending', 'pending_payment', 'packing', 'dispatched',
+                       'in_transit', 'customs', 'out_for_delivery']:
+            with self.subTest(status=status):
+                user, locker = _make_user_with_locker(email='deleteme@example.com')
+                self._shipment(user, status)
+                self._assert_blocked(user)
+                User.objects.filter(pk=user.pk).delete()
+
+    def test_finished_or_draft_shipments_do_not_block(self):
+        user, locker = _make_user_with_locker()
+        for status in ('draft', 'delivered', 'returned', 'cancelled'):
+            self._shipment(user, status)
+        delete_user_account(user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_view_shows_parcel_message_and_keeps_account(self):
+        user, locker = _make_user_with_locker()
+        Parcel.objects.create(locker=locker, item_name='held', status='approved')
+        self.client.force_login(user)
+        response = self.client.post(reverse('accounts:delete_account'), {'confirm': 'DELETE'})
+        self.assertContains(response, 'You still have parcels in your locker')
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+
+
+class AdminCannotDeleteLockerOrBatchTests(TestCase):
+    """Lockers and storage batches can't be deleted from the admin: no
+    delete button, no 'delete selected' bulk action, delete URL refused."""
+
+    def setUp(self):
+        self.admin = User.objects.create(email='ops-locker@example.com', is_active=True,
+                                         is_staff=True, is_superuser=True)
+        self.user, self.locker = _make_user_with_locker()
+        self.parcel = Parcel.objects.create(locker=self.locker, item_name='held', status='approved')
+        # Receiving the parcel opens the locker's batch (locker signals).
+        self.batch = Batch.objects.filter(locker=self.locker).first() or Batch.objects.create(
+            locker=self.locker, plan_type_at_creation='free', quota_year=2026,
+            first_parcel_received_date=date.today())
+
+    def _request(self):
+        from django.test import RequestFactory
+        request = RequestFactory().get('/')
+        request.user = self.admin
+        return request
+
+    def test_locker_and_batch_admin_refuse_delete(self):
+        from django.contrib.admin.sites import site
+        from apps.accounts.admin import LockerAdmin
+        from apps.locker.admin import BatchAdmin
+        for admin_cls, model, obj in ((LockerAdmin, Locker, self.locker), (BatchAdmin, Batch, self.batch)):
+            with self.subTest(model=model.__name__):
+                model_admin = admin_cls(model, site)
+                self.assertFalse(model_admin.has_delete_permission(self._request(), obj))
+                self.assertNotIn('delete_selected', model_admin.get_actions(self._request()))
+
+    def test_delete_page_is_forbidden_and_data_survives(self):
+        from django.contrib.admin.sites import site
+        from django.core.exceptions import PermissionDenied
+        from apps.accounts.admin import LockerAdmin
+        request = self._request()
+        request.method = 'POST'
+        request.POST = {'post': 'yes'}
+        request._dont_enforce_csrf_checks = True  # as django.test.Client does
+        with self.assertRaises(PermissionDenied):
+            LockerAdmin(Locker, site).delete_view(request, str(self.locker.pk))
+        self.assertTrue(Locker.objects.filter(pk=self.locker.pk).exists())
+        self.assertTrue(Parcel.objects.filter(pk=self.parcel.pk).exists())
+        self.assertTrue(Batch.objects.filter(pk=self.batch.pk).exists())
+
+
+class DeletionExternalCleanupAfterCommitTests(TestCase):
+    """Storage files and the Supabase login are removed only AFTER the
+    database changes commit. If deletion fails part-way and rolls back, the
+    restored rows must still point at existing files and the user must still
+    be able to log in."""
+
+    def setUp(self):
+        from apps.locker.models import ParcelImage
+        self.user, self.locker = _make_user_with_locker()
+        KYCDocument.objects.create(user=self.user, document_type='aadhaar', document_url='kyc/a.jpg')
+        parcel = Parcel.objects.create(locker=self.locker, item_name='old', status='returned')
+        ParcelImage.objects.create(parcel=parcel, image_path='parcels/p.jpg')
+
+    def _patches(self):
+        from unittest import mock
+        storage = mock.patch('apps.accounts.services.delete_storage_file')
+        client = mock.patch('apps.accounts.services.get_supabase_client')
+        return storage, client
+
+    def test_failure_part_way_touches_no_files_and_keeps_login(self):
+        from unittest import mock
+        from django.db import transaction
+        storage_p, client_p = self._patches()
+        with storage_p as storage, client_p as client, \
+                mock.patch.object(Locker, 'save', side_effect=RuntimeError('db failure')), \
+                self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with self.assertRaises(RuntimeError):
+                with transaction.atomic():
+                    delete_user_account(self.user)
+        self.assertEqual(callbacks, [])
+        storage.assert_not_called()
+        client.return_value.auth.admin.delete_user.assert_not_called()
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_active)
+        self.assertEqual(self.user.supabase_id, 'sb-deleteme@example.com')
+        self.assertTrue(KYCDocument.objects.filter(user=self.user).exists())
+
+    def test_success_deletes_files_and_login_after_commit(self):
+        storage_p, client_p = self._patches()
+        with storage_p as storage, client_p as client:
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                delete_user_account(self.user)
+            storage.assert_not_called()  # nothing external before commit
+            client.return_value.auth.admin.delete_user.assert_not_called()
+            for callback in callbacks:
+                callback()
+        storage.assert_any_call('kyc-documents', 'kyc/a.jpg')
+        storage.assert_any_call('parcel-images', 'parcels/p.jpg')
+        client.return_value.auth.admin.delete_user.assert_called_once_with('sb-deleteme@example.com')
+
+    def test_supabase_outage_after_commit_does_not_raise(self):
+        storage_p, client_p = self._patches()
+        with storage_p, client_p as client:
+            client.return_value.auth.admin.delete_user.side_effect = RuntimeError('supabase down')
+            with self.captureOnCommitCallbacks(execute=True):
+                delete_user_account(self.user)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)

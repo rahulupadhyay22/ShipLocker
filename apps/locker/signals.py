@@ -7,6 +7,9 @@ storage-fee spec's Rules section."""
 import logging
 
 from django.db import IntegrityError
+from functools import partial
+
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 from django.utils import timezone
@@ -20,7 +23,9 @@ logger = logging.getLogger(__name__)
 def delete_image_from_storage(sender, instance, **kwargs):
     """Also fires when a Parcel is deleted and cascades to its images."""
     from apps.accounts.services import delete_storage_file
-    delete_storage_file('parcel-images', instance.image_path)
+    # After commit, so a rolled-back delete never leaves the row pointing at
+    # a file that's already gone.
+    transaction.on_commit(partial(delete_storage_file, 'parcel-images', instance.image_path))
 
 # "Physically in warehouse" — must match apps/locker/services/batch_billing.py.
 # Includes the return/discard *_requested and return_approved states: the
