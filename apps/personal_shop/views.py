@@ -297,7 +297,9 @@ class PersonalShopRequestDetailView(LoginRequiredMixin, LockerOwnershipMixin, De
         context = super().get_context_data(**kwargs)
         obj = self.object
         context['timeline'] = build_timeline(obj)
-        context['images'] = obj.images.all()
+        context['images'] = images = obj.images.all()  # queryset: the template uses images.first
+        from apps.locker.utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [img.image_path for img in images])
         context['notes'] = obj.notes.all().order_by('-created_at')
         context['turnaround'] = EXPECTED_TURNAROUND.get(obj.request_type, '')
         context['payment'] = obj.payments.filter(status='captured').order_by('-paid_at').first()
