@@ -18,7 +18,9 @@ class ParcelImageStorageCleanupTests(TestCase):
     def test_deleting_image_deletes_its_storage_file(self, mock_delete):
         image = ParcelImage.objects.create(parcel=self.parcel, image_path='RB-1/RB-1-P001/photo_abc123.jpg')
 
-        image.delete()
+        with self.captureOnCommitCallbacks(execute=True):  # storage delete runs after commit
+
+            image.delete()
 
         mock_delete.assert_called_once_with('parcel-images', 'RB-1/RB-1-P001/photo_abc123.jpg')
 
@@ -27,7 +29,9 @@ class ParcelImageStorageCleanupTests(TestCase):
         ParcelImage.objects.create(parcel=self.parcel, image_path='RB-1/RB-1-P001/primary_x.jpg')
         ParcelImage.objects.create(parcel=self.parcel, image_path='RB-1/RB-1-P001/photo_y.jpg')
 
-        self.parcel.delete()
+        with self.captureOnCommitCallbacks(execute=True):  # storage delete runs after commit
+
+            self.parcel.delete()
 
         self.assertEqual(mock_delete.call_count, 2)
 
@@ -35,7 +39,9 @@ class ParcelImageStorageCleanupTests(TestCase):
     def test_blank_image_path_does_not_call_storage(self, mock_delete):
         image = ParcelImage.objects.create(parcel=self.parcel, image_path='')
 
-        image.delete()
+        with self.captureOnCommitCallbacks(execute=True):  # storage delete runs after commit
+
+            image.delete()
 
         mock_delete.assert_not_called()
 
@@ -44,6 +50,8 @@ class ParcelImageStorageCleanupTests(TestCase):
         image = ParcelImage.objects.create(parcel=self.parcel, image_path='RB-1/RB-1-P001/photo_z.jpg')
         image_pk = image.pk
 
-        image.delete()  # must not raise
+        with self.captureOnCommitCallbacks(execute=True):  # storage delete runs after commit
+
+            image.delete()  # must not raise
 
         self.assertFalse(ParcelImage.objects.filter(pk=image_pk).exists())

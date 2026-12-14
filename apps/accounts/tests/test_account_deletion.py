@@ -274,3 +274,63 @@ class AdminCannotDeleteLockerOrBatchTests(TestCase):
         self.assertTrue(Locker.objects.filter(pk=self.locker.pk).exists())
         self.assertTrue(Parcel.objects.filter(pk=self.parcel.pk).exists())
         self.assertTrue(Batch.objects.filter(pk=self.batch.pk).exists())
+
+
+class DeletionExternalCleanupAfterCommitTests(TestCase):
+    """Storage files and the Supabase login are removed only AFTER the
+    database changes commit. If deletion fails part-way and rolls back, the
+    restored rows must still point at existing files and the user must still
+    be able to log in."""
+
+    def setUp(self):
+        from apps.locker.models import ParcelImage
+        self.user, self.locker = _make_user_with_locker()
+        KYCDocument.objects.create(user=self.user, document_type='aadhaar', document_url='kyc/a.jpg')
+        parcel = Parcel.objects.create(locker=self.locker, item_name='old', status='returned')
+        ParcelImage.objects.create(parcel=parcel, image_path='parcels/p.jpg')
+
+    def _patches(self):
+        from unittest import mock
+        storage = mock.patch('apps.accounts.services.delete_storage_file')
+        client = mock.patch('apps.accounts.services.get_supabase_client')
+        return storage, client
+
+    def test_failure_part_way_touches_no_files_and_keeps_login(self):
+        from unittest import mock
+        from django.db import transaction
+        storage_p, client_p = self._patches()
+        with storage_p as storage, client_p as client, \
+                mock.patch.object(Locker, 'save', side_effect=RuntimeError('db failure')), \
+                self.captureOnCommitCallbacks(execute=True) as callbacks:
+            with self.assertRaises(RuntimeError):
+                with transaction.atomic():
+                    delete_user_account(self.user)
+        self.assertEqual(callbacks, [])
+        storage.assert_not_called()
+        client.return_value.auth.admin.delete_user.assert_not_called()
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_active)
+        self.assertEqual(self.user.supabase_id, 'sb-deleteme@example.com')
+        self.assertTrue(KYCDocument.objects.filter(user=self.user).exists())
+
+    def test_success_deletes_files_and_login_after_commit(self):
+        storage_p, client_p = self._patches()
+        with storage_p as storage, client_p as client:
+            with self.captureOnCommitCallbacks(execute=False) as callbacks:
+                delete_user_account(self.user)
+            storage.assert_not_called()  # nothing external before commit
+            client.return_value.auth.admin.delete_user.assert_not_called()
+            for callback in callbacks:
+                callback()
+        storage.assert_any_call('kyc-documents', 'kyc/a.jpg')
+        storage.assert_any_call('parcel-images', 'parcels/p.jpg')
+        client.return_value.auth.admin.delete_user.assert_called_once_with('sb-deleteme@example.com')
+
+    def test_supabase_outage_after_commit_does_not_raise(self):
+        storage_p, client_p = self._patches()
+        with storage_p, client_p as client:
+            client.return_value.auth.admin.delete_user.side_effect = RuntimeError('supabase down')
+            with self.captureOnCommitCallbacks(execute=True):
+                delete_user_account(self.user)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)

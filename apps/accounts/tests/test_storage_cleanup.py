@@ -17,7 +17,9 @@ class KYCDocumentStorageCleanupTests(TestCase):
             user=self.user, document_type='aadhaar', document_url='RB-1/aadhaar_abc123.jpg',
         )
 
-        doc.delete()
+        with self.captureOnCommitCallbacks(execute=True):  # storage delete runs after commit
+
+            doc.delete()
 
         mock_delete.assert_called_once_with('kyc-documents', 'RB-1/aadhaar_abc123.jpg')
 
@@ -28,6 +30,8 @@ class KYCDocumentStorageCleanupTests(TestCase):
         )
         doc_pk = doc.pk
 
-        doc.delete()  # must not raise
+        with self.captureOnCommitCallbacks(execute=True):  # storage delete runs after commit
+
+            doc.delete()  # must not raise
 
         self.assertFalse(KYCDocument.objects.filter(pk=doc_pk).exists())
