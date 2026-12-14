@@ -229,3 +229,48 @@ class DeletionBlockedByWarehouseGoodsTests(TestCase):
         self.assertContains(response, 'You still have parcels in your locker')
         user.refresh_from_db()
         self.assertTrue(user.is_active)
+
+
+class AdminCannotDeleteLockerOrBatchTests(TestCase):
+    """Lockers and storage batches can't be deleted from the admin: no
+    delete button, no 'delete selected' bulk action, delete URL refused."""
+
+    def setUp(self):
+        self.admin = User.objects.create(email='ops-locker@example.com', is_active=True,
+                                         is_staff=True, is_superuser=True)
+        self.user, self.locker = _make_user_with_locker()
+        self.parcel = Parcel.objects.create(locker=self.locker, item_name='held', status='approved')
+        # Receiving the parcel opens the locker's batch (locker signals).
+        self.batch = Batch.objects.filter(locker=self.locker).first() or Batch.objects.create(
+            locker=self.locker, plan_type_at_creation='free', quota_year=2026,
+            first_parcel_received_date=date.today())
+
+    def _request(self):
+        from django.test import RequestFactory
+        request = RequestFactory().get('/')
+        request.user = self.admin
+        return request
+
+    def test_locker_and_batch_admin_refuse_delete(self):
+        from django.contrib.admin.sites import site
+        from apps.accounts.admin import LockerAdmin
+        from apps.locker.admin import BatchAdmin
+        for admin_cls, model, obj in ((LockerAdmin, Locker, self.locker), (BatchAdmin, Batch, self.batch)):
+            with self.subTest(model=model.__name__):
+                model_admin = admin_cls(model, site)
+                self.assertFalse(model_admin.has_delete_permission(self._request(), obj))
+                self.assertNotIn('delete_selected', model_admin.get_actions(self._request()))
+
+    def test_delete_page_is_forbidden_and_data_survives(self):
+        from django.contrib.admin.sites import site
+        from django.core.exceptions import PermissionDenied
+        from apps.accounts.admin import LockerAdmin
+        request = self._request()
+        request.method = 'POST'
+        request.POST = {'post': 'yes'}
+        request._dont_enforce_csrf_checks = True  # as django.test.Client does
+        with self.assertRaises(PermissionDenied):
+            LockerAdmin(Locker, site).delete_view(request, str(self.locker.pk))
+        self.assertTrue(Locker.objects.filter(pk=self.locker.pk).exists())
+        self.assertTrue(Parcel.objects.filter(pk=self.parcel.pk).exists())
+        self.assertTrue(Batch.objects.filter(pk=self.batch.pk).exists())

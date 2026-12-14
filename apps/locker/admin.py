@@ -358,6 +358,11 @@ class BatchAdmin(ModelAdmin):
     ]
     list_filter = ['batch_status', 'plan_type_at_creation', 'quota_year']
     search_fields = ['locker__locker_id', 'locker__user__email']
+
+    def has_delete_permission(self, request, obj=None):
+        # A batch is the storage-billing record its charges hang off; it is
+        # opened/closed by batch_billing.py, never removed by hand.
+        return False
     raw_id_fields = ['locker']
     readonly_fields = ['created_at', 'updated_at']
     date_hierarchy = 'first_parcel_received_date'
