@@ -688,3 +688,6 @@ UNFOLD = {
         ],
     },
 }
+
+# Clear cache (rate-limit counters) between tests; see indiabox/test_runner.py
+TEST_RUNNER = "indiabox.test_runner.CacheClearingTestRunner"
