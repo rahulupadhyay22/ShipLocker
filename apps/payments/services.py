@@ -3,8 +3,10 @@
 import hmac
 import hashlib
 import logging
+import zlib
 from decimal import Decimal
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models.functions import Length
 from .tax import calculate_gst
 from indiabox.circuit_breaker import CircuitBreaker, CircuitOpenError
 
@@ -258,17 +260,29 @@ def _financial_year_label(invoice_date):
     return f"{year - 1}-{str(year)[-2:]}"
 
 
+def _lock_sequence(name):
+    """Serialize allocation of one number sequence until the CURRENT
+    transaction ends (Postgres advisory xact lock -- works even when no row
+    exists yet, e.g. the first invoice of a financial year). Callers must
+    create the numbered row inside that same transaction. No-op on SQLite,
+    which already serializes writers."""
+    if connection.vendor == 'postgresql':
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT pg_advisory_xact_lock(%s)', [zlib.crc32(name.encode()) & 0x7FFFFFFF])
+
+
 def _generate_sequential_invoice_number(model, prefix):
     """Sequential number within a financial year, e.g. INV/2026-27/0001.
     Race-safe via select_for_update, same pattern as generate_shipment_id
     in apps/shipments/models.py. Shared by generate_invoice_number and
     generate_personal_shop_invoice_number — same logic, different model/prefix."""
     with transaction.atomic():
+        _lock_sequence(prefix)
+        # Order by length first: as plain strings '.../10000' < '.../9999'.
         last = (
             model.objects
-            .select_for_update()
             .filter(invoice_number__startswith=prefix)
-            .order_by('-invoice_number')
+            .order_by(Length('invoice_number').desc(), '-invoice_number')
             .first()
         )
         if last:
@@ -413,6 +427,7 @@ class InvoiceService:
         return upload_shipment_document(uploaded_file, locker_id, shipment.display_id, 'invoice')
 
     @staticmethod
+    @transaction.atomic  # number lock held until the invoice row is saved; a failure rolls back only this
     def generate_for_shipment(shipment, paid_at=None):
         from django.utils import timezone
         from .models import Invoice, Payment
@@ -592,6 +607,7 @@ class PersonalShopInvoiceService:
         return upload_personal_shop_invoice(uploaded_file, locker_id, request.display_id)
 
     @staticmethod
+    @transaction.atomic  # number lock held until the invoice row is saved; a failure rolls back only this
     def generate_for_request(request, quotation=None):
         from django.utils import timezone
         from .models import PersonalShopInvoice, Payment

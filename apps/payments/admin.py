@@ -5,6 +5,26 @@ from unfold.decorators import display
 from .models import Payment, BatchCharge, Invoice, PersonalShopInvoice
 
 
+def _audit(request, action, details):
+    """Write one AdminLog row for a money-changing admin action."""
+    from apps.content.models import AdminLog
+    from indiabox.client_ip import get_client_ip
+    ip = get_client_ip(request)
+    AdminLog.objects.create(
+        user=request.user if request.user.is_authenticated else None,
+        action=action[:255], details=details,
+        ip_address=ip if ip != 'unknown' else None,
+    )
+
+
+# Fixed once a payment exists: status only moves through the actions below,
+# which run the right side effects and write an AdminLog row.
+PAYMENT_LOCKED_FIELDS = [
+    'user', 'shipment', 'amount', 'currency', 'payment_method', 'status',
+    'razorpay_order_id', 'razorpay_payment_id', 'razorpay_signature', 'paid_at',
+]
+
+
 PAYMENT_STATUS_COLORS = {
     'pending':            ('badge-pending', '⏳'),
     'authorized':         ('badge-declaration', '🔐'),
@@ -82,7 +102,16 @@ class PaymentAdmin(ModelAdmin):
         }),
     )
 
-    actions = ['mark_captured', 'mark_failed']
+    actions = ['mark_captured', 'mark_failed', 'mark_refunded']
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = list(super().get_readonly_fields(request, obj))
+        if obj is not None:  # adding an offline payment keeps them editable
+            fields += [f for f in PAYMENT_LOCKED_FIELDS if f not in fields]
+        return fields
+
+    def has_delete_permission(self, request, obj=None):
+        return False  # financial record: never delete
 
     @display(
         description='Status',
@@ -121,7 +150,10 @@ class PaymentAdmin(ModelAdmin):
                 payment.status = 'captured'
                 payment.paid_at = timezone.now()
                 payment.save(update_fields=['status', 'paid_at'])
-                if not apply_payment_captured_side_effects(payment):
+                applied = apply_payment_captured_side_effects(payment)
+                _audit(request, 'Payment marked captured',
+                       f'{payment.display_id} amount={payment.amount} applied={applied}')
+                if not applied:
                     self.message_user(
                         request,
                         f'{payment.display_id}: captured but NOT applied ({payment.failure_reason}).',
@@ -130,7 +162,66 @@ class PaymentAdmin(ModelAdmin):
 
     @admin.action(description='❌ Mark as Failed')
     def mark_failed(self, request, queryset):
-        queryset.filter(status__in=['pending', 'authorized']).update(status='failed')
+        targets = queryset.filter(status__in=['pending', 'authorized'])
+        ids = [f'{p.display_id} amount={p.amount}' for p in targets]
+        targets.update(status='failed')
+        if ids:
+            _audit(request, 'Payment marked failed', '\n'.join(ids))
+
+    def _reverse_paid_state(self, request, payment):
+        """A FULL refund of a payment whose effects were applied (not a
+        REFUND REQUIRED one -- those never paid anything) means what it paid
+        for is no longer paid. Shipments are flipped to payment_status
+        'refunded' (status is left alone: a refund can be compensation for a
+        parcel already shipped/lost, so staff decide whether to cancel).
+        Other payment types are only warned about. Returns an audit note."""
+        from .views import _is_refund_flagged
+        if payment.status != 'refunded' or _is_refund_flagged(payment):
+            return ''
+        if payment.shipment_id:
+            from apps.shipments.models import Shipment
+            shipment = Shipment.objects.get(pk=payment.shipment_id)
+            if shipment.payment_status == 'paid':
+                shipment.payment_status = 'refunded'
+                shipment.save(update_fields=['payment_status', 'updated_at'])
+                self.message_user(
+                    request,
+                    f'Shipment {shipment.display_id} is now Refunded (status: {shipment.get_status_display()}). '
+                    f'If it should not ship, cancel it.',
+                    level='warning',
+                )
+                return f' shipment={shipment.display_id} payment_status paid->refunded'
+            return ''
+        self.message_user(
+            request,
+            f'{payment.display_id} ({payment.get_payment_type_display()}) was fully refunded but what it paid for '
+            f'(premium / TrunkAssist request / return) was NOT reversed. Update it manually if needed.',
+            level='warning',
+        )
+        return ' effects not reversed (non-shipment type)'
+
+    @admin.action(description='↩️ Mark as Refunded (fill Refund ID + amount first)')
+    def mark_refunded(self, request, queryset):
+        """Closes out a refund done in the Razorpay dashboard. Needs refund_id
+        and refund_amount filled in on the payment first; full refund ->
+        'refunded', less -> 'partially_refunded'. Leaves the refund filter."""
+        done, skipped = 0, []
+        for payment in queryset.filter(status__in=['captured', 'partially_refunded']):
+            if not payment.refund_id or not payment.refund_amount or payment.refund_amount <= 0:
+                skipped.append(payment.display_id)
+                continue
+            old = payment.status
+            payment.status = 'refunded' if payment.refund_amount >= payment.amount else 'partially_refunded'
+            payment.save(update_fields=['status', 'updated_at'])
+            note = self._reverse_paid_state(request, payment)
+            _audit(request, 'Payment marked refunded',
+                   f'{payment.display_id} {old}->{payment.status} refund={payment.refund_amount} '
+                   f'of {payment.amount} refund_id={payment.refund_id}{note}')
+            done += 1
+        self.message_user(request, f'{done} payment(s) marked refunded.')
+        if skipped:
+            self.message_user(request, f'Skipped (fill Refund ID and Refund amount first): {", ".join(skipped)}',
+                              level='warning')
 
 
 @admin.register(BatchCharge)
@@ -144,7 +235,10 @@ class BatchChargeAdmin(ModelAdmin):
     raw_id_fields = ['batch', 'payment']
     readonly_fields = ['created_at', 'paid_at']
 
-    actions = ['waive_charges', 'remove_charges']
+    actions = ['waive_charges']
+
+    def has_delete_permission(self, request, obj=None):
+        return False  # financial ledger: waive instead of deleting
 
     def get_queryset(self, request):
         queryset = super().get_queryset(request)
@@ -173,14 +267,11 @@ class BatchChargeAdmin(ModelAdmin):
 
     @admin.action(description='ℹ️ Waive selected charges')
     def waive_charges(self, request, queryset):
-        queryset.filter(status='pending').update(
-            status='waived', waived_reason='Waived by admin'
-        )
-
-    @admin.action(description='🗑️ Remove selected batch charges')
-    def remove_charges(self, request, queryset):
-        deleted_count, _ = queryset.delete()
-        self.message_user(request, f'Removed {deleted_count} batch charge record(s).')
+        targets = queryset.filter(status='pending')
+        rows = [f'charge={c.pk} batch={c.batch_id} date={c.charge_date} amount={c.amount}' for c in targets]
+        targets.update(status='waived', waived_reason='Waived by admin')
+        if rows:
+            _audit(request, 'Storage charges waived', '\n'.join(rows))
 
 
 @admin.register(Invoice)

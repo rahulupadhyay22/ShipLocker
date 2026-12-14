@@ -127,6 +127,27 @@ def _mark_batch_charges_paid(payment):
     # so this is the one place premium_savings_amount is grouped and
     # incremented in bulk rather than per-charge.
     from apps.accounts.models import Locker
+
+    # Lock the charges so two concurrent captures can't both settle them, then
+    # catch the ones this payment covered but that are no longer pending:
+    # already paid by another order (the same storage can sit in two payable
+    # orders -- Razorpay orders never expire) or waived. The customer paid for
+    # those twice -> flag a partial refund of exactly that amount. The rest of
+    # the payment (e.g. shipping) is still applied normally.
+    locked = list(BatchCharge.objects.select_for_update().filter(id__in=charge_ids))
+    duplicate_total = sum(
+        (c.amount for c in locked if c.status != 'pending' and c.payment_id != payment.pk),
+        Decimal('0.00'),
+    )
+    if duplicate_total > 0:
+        reason = f'{REFUND_FLAG}: storage {duplicate_total} already paid/waived (partial refund)'
+        payment.failure_reason = reason[:255]
+        Payment.objects.filter(pk=payment.pk).update(failure_reason=payment.failure_reason)
+        logger.error(
+            f"Storage charges paid twice: payment={payment.pk} order={payment.razorpay_order_id} "
+            f"duplicate={duplicate_total} -- partial refund required"
+        )
+
     charges = list(
         BatchCharge.objects.filter(status='pending', id__in=charge_ids)
         .values_list('batch__locker_id', 'amount_standard')
@@ -219,12 +240,17 @@ def apply_payment_captured_side_effects(payment):
         payment.personal_shop_request = ps_request
 
     _mark_batch_charges_paid(payment)
+    # Only the payment that actually flips the shipment to paid finalizes it.
+    # A later storage-only payment on an already-paid shipment just settles
+    # its storage above -- re-running this would re-record the shipping/
+    # consolidation premium savings and overwrite paid_at.
     if payment.shipment:
-        payment.shipment.payment_status = 'paid'
-        payment.shipment.paid_at = payment.paid_at or timezone.now()
-        payment.shipment.advance_after_payment()
-        payment.shipment.save()
-        _record_shipment_premium_savings(payment.shipment)
+        if payment.shipment.payment_status != 'paid':
+            payment.shipment.payment_status = 'paid'
+            payment.shipment.paid_at = payment.paid_at or timezone.now()
+            payment.shipment.advance_after_payment()
+            payment.shipment.save()
+            _record_shipment_premium_savings(payment.shipment)
     elif payment.personal_shop_request:
         payment.personal_shop_request.mark_paid()
     elif payment.payment_type == 'storage_batch':

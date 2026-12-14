@@ -1302,3 +1302,270 @@ class RefundRequiredAdminFilterTests(TestCase):
         request = RequestFactory().get('/', {'refund_required': 'yes'})
         f = RefundRequiredFilter(request, {'refund_required': ['yes']}, Payment, PaymentAdmin(Payment, site))
         self.assertEqual(list(f.queryset(request, Payment.objects.all())), [flagged])
+
+
+class StorageChargeDoublePaymentTests(TestCase):
+    """Money #1: the same BatchCharge bundled into two orders and both paid
+    must be detected at capture -- the second payment is flagged for a
+    partial refund of exactly the duplicated storage amount."""
+
+    def setUp(self):
+        self.user = User.objects.create(email='storage-dup@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.user, plan_type='free')
+        self.charge = _make_batch_charge(self.locker, amount=Decimal('500.00'), amount_standard=Decimal('500.00'))
+
+    def _payment(self, order_id):
+        return Payment.objects.create(
+            user=self.user, amount=Decimal('500.00'), payment_type='storage_batch',
+            payment_method='razorpay', status='captured', razorpay_order_id=order_id,
+            notes=json.dumps({'batch_charge_ids': [str(self.charge.pk)]}),
+        )
+
+    def test_second_payment_for_same_storage_is_flagged_with_amount(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        first, second = self._payment('order_st_1'), self._payment('order_st_2')
+
+        apply_payment_captured_side_effects(first)
+        apply_payment_captured_side_effects(second)
+
+        self.charge.refresh_from_db()
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(self.charge.status, 'paid')
+        self.assertEqual(self.charge.payment_id, first.pk)      # first payer keeps it
+        self.assertEqual(first.failure_reason, '')
+        self.assertIn('REFUND REQUIRED', second.failure_reason)
+        self.assertIn('500.00', second.failure_reason)          # exact amount to refund
+
+    def test_paying_a_waived_charge_is_flagged(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        BatchCharge.objects.filter(pk=self.charge.pk).update(status='waived')
+        payment = self._payment('order_st_waived')
+        apply_payment_captured_side_effects(payment)
+        payment.refresh_from_db()
+        self.assertIn('REFUND REQUIRED', payment.failure_reason)
+
+    def test_shipment_part_still_applied_when_only_storage_is_duplicate(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        BatchCharge.objects.filter(pk=self.charge.pk).update(status='paid')
+        shipment = Shipment.objects.create(
+            user=self.user, shipment_type='international', status='pending_payment',
+            recipient_name='Jane', address_line1='1 St', city='X', state='Y',
+            postal_code='1', country='United States', shipping_cost=Decimal('800.00'),
+        )
+        payment = Payment.objects.create(
+            user=self.user, shipment=shipment, amount=Decimal('1300.00'),
+            payment_method='razorpay', status='captured', razorpay_order_id='order_st_ship',
+            notes=json.dumps({'shipping_due': '800.00', 'consolidation_due': '0.00', 'addons_due': '0.00',
+                              'storage_due': '500.00', 'batch_charge_ids': [str(self.charge.pk)]}),
+        )
+        apply_payment_captured_side_effects(payment)
+        shipment.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(shipment.payment_status, 'paid')       # shipping was genuinely paid
+        self.assertIn('REFUND REQUIRED', payment.failure_reason)
+        self.assertIn('500.00', payment.failure_reason)
+
+
+class StorageOnlyPaymentOnPaidShipmentTests(TestCase):
+    """Money #2: a later storage-only payment on an already-paid shipment must
+    not re-record the shipment's shipping/consolidation premium savings, nor
+    overwrite its paid_at."""
+
+    def test_savings_and_paid_at_recorded_once(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        user = User.objects.create(email='savings-dup@example.com', is_active=True)
+        locker = Locker.objects.create(user=user, plan_type='paid')
+        shipment = Shipment.objects.create(
+            user=user, shipment_type='international', status='pending_payment',
+            recipient_name='Jane', address_line1='1 St', city='X', state='Y',
+            postal_code='1', country='United States', shipping_cost=Decimal('800.00'),
+            shipping_cost_standard=Decimal('1000.00'), consolidation_fee_standard=Decimal('200.00'),
+        )
+        first = Payment.objects.create(
+            user=user, shipment=shipment, amount=Decimal('800.00'), payment_method='razorpay',
+            status='captured', razorpay_order_id='order_sv_1',
+            notes=json.dumps({'shipping_due': '800.00', 'consolidation_due': '0.00',
+                              'addons_due': '0.00', 'storage_due': '0.00', 'batch_charge_ids': []}),
+        )
+        apply_payment_captured_side_effects(first)
+        locker.refresh_from_db()
+        shipment.refresh_from_db()
+        savings_after_first = locker.premium_savings_amount
+        paid_at_after_first = shipment.paid_at
+        self.assertGreater(savings_after_first, 0)
+
+        # Later: storage-only order on the same, already-paid shipment.
+        charge = _make_batch_charge(locker, amount=Decimal('50.00'), amount_standard=None)
+        second = Payment.objects.create(
+            user=user, shipment=shipment, amount=Decimal('50.00'), payment_method='razorpay',
+            status='captured', razorpay_order_id='order_sv_2',
+            notes=json.dumps({'shipping_due': '0.00', 'consolidation_due': '0.00', 'addons_due': '0.00',
+                              'storage_due': '50.00', 'batch_charge_ids': [str(charge.pk)]}),
+        )
+        self.assertTrue(apply_payment_captured_side_effects(second))
+
+        locker.refresh_from_db()
+        shipment.refresh_from_db()
+        charge.refresh_from_db()
+        self.assertEqual(charge.status, 'paid')                     # storage still settled
+        self.assertEqual(locker.premium_savings_amount, savings_after_first)
+        self.assertEqual(shipment.paid_at, paid_at_after_first)
+
+
+class PaymentAdminAuditTests(TestCase):
+    """Money #3: money fields locked after creation, every money action
+    audited in AdminLog, financial rows not deletable, refunds closable."""
+
+    def setUp(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from apps.payments.admin import PaymentAdmin, BatchChargeAdmin
+        self.admin_user = User.objects.create(email='ops@example.com', is_active=True, is_staff=True, is_superuser=True)
+        self.customer = User.objects.create(email='cust-audit@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.customer)
+        self.pa = PaymentAdmin(Payment, site)
+        self.ba = BatchChargeAdmin(BatchCharge, site)
+        self.pa.message_user = lambda *a, **k: None
+        self.ba.message_user = lambda *a, **k: None
+        self.request = RequestFactory().post('/', REMOTE_ADDR='10.1.2.3')
+        self.request.user = self.admin_user
+
+    def _logs(self):
+        from apps.content.models import AdminLog
+        return AdminLog.objects.filter(user=self.admin_user)
+
+    def test_money_fields_read_only_on_existing_payment_but_not_on_add(self):
+        p = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='pending')
+        locked = set(self.pa.get_readonly_fields(self.request, p))
+        for field in ('amount', 'currency', 'status', 'razorpay_order_id', 'razorpay_payment_id', 'paid_at'):
+            self.assertIn(field, locked)
+        self.assertNotIn('amount', self.pa.get_readonly_fields(self.request, None))
+
+    def test_mark_captured_and_failed_are_audited(self):
+        p1 = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='pending',
+                                    payment_type='storage_batch')
+        p2 = Payment.objects.create(user=self.customer, amount=Decimal('50.00'), status='pending')
+        self.pa.mark_captured(self.request, Payment.objects.filter(pk=p1.pk))
+        self.pa.mark_failed(self.request, Payment.objects.filter(pk=p2.pk))
+        p2.refresh_from_db()
+        self.assertEqual(p2.status, 'failed')
+        details = ' '.join(self._logs().values_list('details', flat=True))
+        self.assertEqual(self._logs().count(), 2)
+        self.assertIn(p1.display_id, details)
+        self.assertIn(p2.display_id, details)
+        self.assertTrue(all(l.ip_address == '10.1.2.3' for l in self._logs()))
+
+    def test_waive_is_audited_and_financial_rows_cannot_be_deleted(self):
+        charge = _make_batch_charge(self.locker, amount=Decimal('40.00'), amount_standard=None)
+        self.ba.waive_charges(self.request, BatchCharge.objects.filter(pk=charge.pk))
+        charge.refresh_from_db()
+        self.assertEqual(charge.status, 'waived')
+        self.assertEqual(self._logs().count(), 1)
+        self.assertFalse(self.ba.has_delete_permission(self.request, charge))
+        self.assertFalse(self.pa.has_delete_permission(self.request))
+        self.assertNotIn('remove_charges', self.ba.get_actions(self.request))
+
+    def test_mark_refunded_closes_out_flagged_payment(self):
+        from apps.payments.admin import RefundRequiredFilter
+        full = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='captured',
+                                      failure_reason='REFUND REQUIRED: x', refund_id='rfnd_1',
+                                      refund_amount=Decimal('100.00'))
+        part = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='captured',
+                                      failure_reason='REFUND REQUIRED: storage', refund_id='rfnd_2',
+                                      refund_amount=Decimal('30.00'))
+        no_id = Payment.objects.create(user=self.customer, amount=Decimal('100.00'), status='captured',
+                                       failure_reason='REFUND REQUIRED: y')
+        self.pa.mark_refunded(self.request, Payment.objects.filter(pk__in=[full.pk, part.pk, no_id.pk]))
+        for p in (full, part, no_id):
+            p.refresh_from_db()
+        self.assertEqual(full.status, 'refunded')
+        self.assertEqual(part.status, 'partially_refunded')
+        self.assertEqual(no_id.status, 'captured')          # refund id required
+        self.assertEqual(self._logs().count(), 2)
+
+        f = RefundRequiredFilter(self.request, {'refund_required': ['yes']}, Payment, self.pa)
+        self.assertEqual(list(f.queryset(self.request, Payment.objects.all())), [no_id])
+
+
+class SequenceNumberSafetyTests(TestCase):
+    """Money #4: invoice / payment numbers must never collide."""
+
+    def setUp(self):
+        self.user = User.objects.create(email='seq@example.com', is_active=True)
+        self.date = timezone.make_aware(datetime(2026, 6, 1))
+
+    def _invoice(self, number):
+        return Invoice.objects.create(
+            shipment=_make_shipment(self.user), invoice_number=number, invoice_date=self.date,
+            customer_name='A', billing_address='addr', amount_paid=Decimal('1.00'),
+            taxable_amount=Decimal('1.00'), total_amount=Decimal('1.00'),
+        )
+
+    def test_numbering_continues_past_9999(self):
+        # String sort puts '.../10000' before '.../9999', so the old code
+        # re-issued 10000 forever after the 10,000th invoice of a year.
+        self._invoice('INV/2026-27/9999')
+        self.assertEqual(generate_invoice_number(self.date), 'INV/2026-27/10000')
+        self._invoice('INV/2026-27/10000')
+        self.assertEqual(generate_invoice_number(self.date), 'INV/2026-27/10001')
+
+    def test_invoice_number_generation_takes_the_sequence_lock(self):
+        with patch('apps.payments.services._lock_sequence') as lock:
+            generate_invoice_number(self.date)
+            generate_personal_shop_invoice_number(self.date)
+        locked = [c.args[0] for c in lock.call_args_list]
+        self.assertIn('INV/2026-27/', locked)
+        self.assertIn('TA-INV/2026-27/', locked)
+
+    def test_payment_display_id_takes_a_per_user_lock(self):
+        with patch('apps.payments.services._lock_sequence') as lock:
+            Payment.objects.create(user=self.user, amount=Decimal('1.00'))
+        self.assertTrue(any(str(self.user.pk) in c.args[0] for c in lock.call_args_list))
+
+
+class RefundUpdatesShipmentTests(TestCase):
+    """Fully refunding the payment that actually paid a shipment must mark
+    the shipment's payment_status 'refunded'. Refunding a REFUND REQUIRED
+    payment (it never paid the shipment) or a partial refund must not."""
+
+    def setUp(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from apps.payments.admin import PaymentAdmin
+        self.messages = []
+        self.pa = PaymentAdmin(Payment, site)
+        self.pa.message_user = lambda request, msg, *a, **k: self.messages.append(msg)
+        admin_user = User.objects.create(email='ops-refund@example.com', is_active=True, is_staff=True, is_superuser=True)
+        self.request = RequestFactory().post('/')
+        self.request.user = admin_user
+        self.user = User.objects.create(email='refund-ship@example.com', is_active=True)
+        Locker.objects.create(user=self.user)
+        self.shipment = Shipment.objects.create(
+            user=self.user, shipment_type='international', status='packing', payment_status='paid',
+            recipient_name='Jane', address_line1='1 St', city='X', state='Y',
+            postal_code='1', country='United States', shipping_cost=Decimal('1500.00'),
+        )
+
+    def _payment(self, **extra):
+        fields = dict(user=self.user, shipment=self.shipment, amount=Decimal('1500.00'), status='captured',
+                      refund_id='rfnd_x', refund_amount=Decimal('1500.00'))
+        fields.update(extra)
+        return Payment.objects.create(**fields)
+
+    def _refund(self, payment):
+        self.pa.mark_refunded(self.request, Payment.objects.filter(pk=payment.pk))
+        self.shipment.refresh_from_db()
+
+    def test_full_refund_of_paying_payment_marks_shipment_refunded(self):
+        self._refund(self._payment())
+        self.assertEqual(self.shipment.payment_status, 'refunded')
+        self.assertTrue(any(self.shipment.display_id in m and 'cancel' in m for m in self.messages))
+
+    def test_refunding_a_flagged_payment_leaves_shipment_paid(self):
+        self._refund(self._payment(failure_reason='REFUND REQUIRED: shipment already paid'))
+        self.assertEqual(self.shipment.payment_status, 'paid')
+
+    def test_partial_refund_leaves_shipment_paid(self):
+        self._refund(self._payment(refund_amount=Decimal('200.00')))
+        self.assertEqual(self.shipment.payment_status, 'paid')
