@@ -3,6 +3,7 @@ from django.views import View
 from django.views.generic import ListView, DetailView
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib import messages
+from django.db import transaction
 
 from apps.accounts.models import KYCDocument, ConsentRecord
 from apps.locker.utils import upload_kyc_document, get_signed_kyc_url, get_user_locker_id
@@ -52,22 +53,30 @@ class KYCUploadView(LoginRequiredMixin, View):
                 doc_type=doc_type
             )
             
-            # Create KYC document record
-            KYCDocument.objects.create(
-                user=request.user,
-                document_type=doc_type,
-                document_url=file_path,
-                status='pending'
-            )
-
+            # Document row + consent record together: a failure on the second
+            # used to leave the first, so the user's retry made a duplicate.
             from apps.notifications.models import AppSettings
-            from indiabox.mixins import SecureActionMixin
-            ConsentRecord.objects.create(
-                user=request.user,
-                consent_type='kyc_upload',
-                policy_version=AppSettings.get_settings().privacy_policy_version,
-                ip_address=SecureActionMixin()._get_client_ip(request),
-            )
+            from indiabox.client_ip import get_client_ip
+            try:
+                with transaction.atomic():
+                    KYCDocument.objects.create(
+                        user=request.user,
+                        document_type=doc_type,
+                        document_url=file_path,
+                        status='pending'
+                    )
+                    ConsentRecord.objects.create(
+                        user=request.user,
+                        consent_type='kyc_upload',
+                        policy_version=AppSettings.get_settings().privacy_policy_version,
+                        ip_address=get_client_ip(request),
+                    )
+            except Exception:
+                # Nothing references the uploaded scan now: don't leave an ID
+                # document orphaned in storage.
+                from apps.accounts.services import delete_storage_file
+                delete_storage_file('kyc-documents', file_path)
+                raise
 
 
             security_logger.info(

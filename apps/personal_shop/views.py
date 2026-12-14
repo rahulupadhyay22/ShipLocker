@@ -24,7 +24,7 @@ from .forms import (
     ProductLinkForm, ImageSearchForm,
     BoutiquePurchaseForm, LocalShopPurchaseForm, CustomRequestForm,
 )
-from .models import PersonalShopRequest, PersonalShopImage
+from .models import PersonalShopQuotation, PersonalShopRequest, PersonalShopImage
 from .utils import upload_personal_shop_image
 
 security = logging.getLogger('security')
@@ -381,12 +381,21 @@ class PersonalShopQuotationView(LoginRequiredMixin, LockerOwnershipMixin, Single
             raise Http404('No quotation for this request')
 
         if quotation.is_expired:
-            quotation.status = 'expired'
-            quotation.save()
-            obj.status = 'quotation_expired'
-            obj.save()
+            # No background job expires quotations, so viewing one does --
+            # but only as a conditional update: it flips a quotation that is
+            # still pending and past valid_until, never one a concurrent
+            # payment just moved on.
+            expired = PersonalShopQuotation.objects.filter(
+                pk=quotation.pk, status='pending', valid_until__lt=timezone.now(),
+            ).update(status='expired')
+            if expired:
+                quotation.status = 'expired'
+                PersonalShopRequest.objects.filter(pk=obj.pk, active_quotation=quotation).exclude(
+                    status__in=PersonalShopRequest.NON_CANCELLABLE_STATUSES | {'paid'},
+                ).update(status='quotation_expired')
+                obj.refresh_from_db(fields=['status'])
 
-        quotation.refresh_service_fee_discount()
+        quotation.refresh_service_fee_discount(save=False)  # display only; pay re-applies and saves
 
         remaining = quotation.valid_until - timezone.now()
         if remaining.total_seconds() > 0:

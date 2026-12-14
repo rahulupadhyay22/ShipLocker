@@ -176,29 +176,55 @@ class ParcelDetailView(LoginRequiredMixin, DetailView):
 
 class ApproveParcelView(LoginRequiredMixin, View):
     """Handle parcel approval."""
-    
+
     def post(self, request, pk):
         from .forms import ParcelApprovalForm
+
+        # Strict schema, not sanitize-and-store: these values feed the
+        # customs declaration. ParcelApprovalForm wraps the same
+        # indiabox.validators calls -- see apps/locker/forms.py.
+        form = ParcelApprovalForm(request.POST, request.FILES)
+        if not form.is_valid():
+            messages.error(request, _first_form_error_message(form))
+            return redirect('locker:parcel_detail', pk=pk)
+        cleaned = form.cleaned_data
+
+        parcel = get_object_or_404(Parcel, pk=pk, locker=request.user.locker)
+        if parcel.status != 'action_required':
+            messages.error(request, 'This parcel cannot be approved.')
+            return redirect('locker:parcel_detail', pk=pk)
+
+        # Upload the invoice (up to 5 MB) BEFORE taking the row lock, so the
+        # parcel isn't locked for the whole storage call. If approval is then
+        # refused below, the uploaded file is deleted again.
+        invoice_path = None
+        if cleaned['invoice']:
+            try:
+                from .utils import upload_invoice
+                invoice_path = upload_invoice(
+                    file=cleaned['invoice'],
+                    locker_id=str(request.user.locker.locker_id),
+                    parcel_display_id=parcel.display_id,
+                    is_personal_shop=parcel.personal_shop_request.exists(),
+                )
+            except Exception:
+                logger.exception(f'Invoice upload failed for parcel {parcel.pk}')
+                messages.warning(request, 'Invoice upload failed. Parcel still approved.')
+
+        def refuse(message):
+            if invoice_path:
+                from apps.accounts.services import delete_storage_file
+                delete_storage_file('invoices', invoice_path)
+            messages.error(request, message)
+            return redirect('locker:parcel_detail', pk=pk)
 
         with transaction.atomic():
             parcel = get_object_or_404(
                 Parcel.objects.select_for_update(), pk=pk, locker=request.user.locker
             )
+            if parcel.status != 'action_required':  # changed while uploading
+                return refuse('This parcel cannot be approved.')
 
-            if parcel.status != 'action_required':
-                messages.error(request, 'This parcel cannot be approved.')
-                return redirect('locker:parcel_detail', pk=pk)
-
-            # Update parcel with user's declaration -- strict schema, not
-            # sanitize-and-store: these values feed the customs declaration.
-            # ParcelApprovalForm wraps the same indiabox.validators calls this
-            # view used to make directly -- see apps/locker/forms.py.
-            form = ParcelApprovalForm(request.POST, request.FILES)
-            if not form.is_valid():
-                messages.error(request, _first_form_error_message(form))
-                return redirect('locker:parcel_detail', pk=pk)
-
-            cleaned = form.cleaned_data
             if cleaned['item_name'] is not None:
                 parcel.item_name = cleaned['item_name']
             if cleaned['item_price'] is not None:
@@ -217,25 +243,10 @@ class ApproveParcelView(LoginRequiredMixin, View):
                 ('customs_description', 'Customs description'),
             ) if not (getattr(parcel, field) or '').strip()]
             if missing:
-                messages.error(request, f"Please fill in: {', '.join(missing)}")
-                return redirect('locker:parcel_detail', pk=pk)
+                return refuse(f"Please fill in: {', '.join(missing)}")
 
-            # Handle invoice upload
-            invoice_file = cleaned['invoice']
-            if invoice_file:
-                try:
-                    from .utils import upload_invoice
-                    invoice_url = upload_invoice(
-                        file=invoice_file,
-                        locker_id=str(request.user.locker.locker_id),
-                        parcel_display_id=parcel.display_id,
-                        is_personal_shop=parcel.personal_shop_request.exists(),
-                    )
-                    parcel.invoice_url = invoice_url
-                except Exception:
-                    logger.exception(f'Invoice upload failed for parcel {parcel.pk}')
-                    messages.warning(request, 'Invoice upload failed. Parcel still approved.')
-
+            if invoice_path:
+                parcel.invoice_url = invoice_path
             parcel.status = 'approved'
             parcel.approved_at = timezone.now()
             parcel.save()

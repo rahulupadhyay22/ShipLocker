@@ -403,5 +403,17 @@ class ConsentRecord(models.Model):
         verbose_name_plural = 'Consent Records'
         ordering = ['-consented_at']
 
+    def save(self, *args, **kwargs):
+        # GenericIPAddressField is an inet column on Postgres: a non-IP value
+        # (e.g. 'unknown' from get_client_ip, or a forged X-Forwarded-For)
+        # made the insert fail -- after the KYC document row was written.
+        if self.ip_address:
+            import ipaddress
+            try:
+                ipaddress.ip_address(self.ip_address)
+            except ValueError:
+                self.ip_address = None
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.user.email} — {self.get_consent_type_display()} (v{self.policy_version})"
