@@ -111,6 +111,10 @@ class Locker(models.Model):
         null=True, blank=True,
         help_text="Date the current Premium subscription term ends. Null for Free-plan lockers."
     )
+    renewal_reminder_sent_for = models.DateField(
+        null=True, blank=True, editable=False,
+        help_text="premium_expires_at the renewal reminder was sent for (a renewal changes the date, re-arming it)."
+    )
     premium_savings_amount = models.DecimalField(
         max_digits=10, decimal_places=2, default=Decimal('0.00'),
         help_text=(

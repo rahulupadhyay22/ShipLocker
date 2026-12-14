@@ -40,7 +40,9 @@ def _shipment_payment_problem(payment, shipment):
     which also moves for honest payers (storage accruing daily). Storage is
     pinned separately by batch_charge_ids. Catches a superseded cheaper order
     (Economy order paid after switching to Express) and a second payment for
-    an already-paid shipment."""
+    an already-paid shipment, and a shipment cancelled after the order."""
+    if shipment.status == 'cancelled':
+        return 'shipment cancelled'
     try:
         notes = json.loads(payment.notes or '{}')
     except (TypeError, json.JSONDecodeError):
@@ -283,6 +285,8 @@ class CreatePaymentOrderView(LoginRequiredMixin, View):
         shipment = get_object_or_404(
             Shipment, pk=shipment_pk, user=request.user
         )
+        if shipment.status == 'cancelled':
+            return JsonResponse({'error': 'This shipment is cancelled'}, status=400)
         shipment.refresh_shipping_discount()
 
         if not shipment.shipping_cost and shipment.payment_status != 'paid':
@@ -459,6 +463,12 @@ class CreatePremiumSubscriptionOrderView(LoginRequiredMixin, View):
                 user=request.user, payment_type='premium_subscription', status='pending',
                 created_at__gte=timezone.now() - timedelta(minutes=30),
             ).order_by('-created_at').first()
+            # Same rule as shipment orders: reuse only if the price still matches.
+            if existing and existing.razorpay_order_id and existing.amount != price:
+                existing.status = 'failed'
+                existing.failure_reason = 'Superseded: premium price changed before payment completed'
+                existing.save(update_fields=['status', 'failure_reason'])
+                existing = None
             if existing and existing.razorpay_order_id:
                 return JsonResponse({
                     'order_id': existing.razorpay_order_id,

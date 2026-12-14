@@ -209,7 +209,7 @@
                 data-create-url="{% url 'payments:create_order' shipment.pk %}"
                 data-verify-url="{% url 'payments:verify' %}"
                 data-error-target="pay-now-error"
-                {% if not shipment.shipping_cost or shipment.payment_status == 'paid' %}hidden{% endif %}>
+                {% if not shipment.shipping_cost or shipment.payment_status == 'paid' or shipment.status == 'cancelled' %}hidden{% endif %}>
                 Pay Now
             </button>
             <p id="pay-now-error" class="modern-alert alert-danger form-loading-error" role="alert" hidden></p>

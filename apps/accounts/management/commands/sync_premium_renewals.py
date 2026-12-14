@@ -13,6 +13,7 @@ Schedule to run once per day, alongside sync_storage_batches:
 from datetime import timedelta
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import transaction
 from django.urls import reverse
 from django.utils import timezone
 from apps.accounts.models import Locker
@@ -36,35 +37,11 @@ class Command(BaseCommand):
 
         for locker in queryset:
             try:
-                days_until_expiry = (locker.premium_expires_at - today).days
-                if days_until_expiry == 7 and locker.payment_grace_until is None:
-                    if not dry_run:
-                        renewal_link = settings.SITE_URL + reverse('accounts:subscription')
-                        components = [
-                            {
-                                "type": "body",
-                                "parameters": [
-                                    {"type": "text", "text": locker.user.get_full_name()},
-                                    {"type": "text", "text": locker.premium_expires_at.strftime('%d %b %Y')},
-                                    {"type": "text", "text": renewal_link},
-                                ]
-                            }
-                        ]
-                        send_notification(locker.user, 'premium_renewal_reminder', components=components)
-                    reminded += 1
-                elif today >= locker.premium_expires_at and locker.payment_grace_until is None:
-                    if not dry_run:
-                        batch_billing.enter_grace_period(locker, today)
-                    entered_grace += 1
-                elif (
-                    locker.payment_grace_until is not None
-                    and today > timezone.localtime(locker.payment_grace_until).date()
-                ):
-                    if not dry_run:
-                        batch_billing.resolve_grace_period(locker, today, payment_succeeded=False)
-                        locker.premium_expires_at = None
-                        locker.save(update_fields=['premium_expires_at'])
-                    downgraded += 1
+                with transaction.atomic():
+                    counts = self._process(locker, today, dry_run)
+                reminded += counts == 'reminded'
+                entered_grace += counts == 'grace'
+                downgraded += counts == 'downgraded'
             except Exception as e:
                 errors += 1
                 self.stdout.write(self.style.ERROR(f"  {locker.locker_id}: {e}"))
@@ -74,3 +51,42 @@ class Command(BaseCommand):
         ))
         if dry_run:
             self.stdout.write(self.style.WARNING("(Dry run — no changes saved)"))
+
+    def _process(self, locker, today, dry_run):
+        """One locker, in one transaction (the caller's): a failure part-way
+        rolls back its steps together. Returns what happened, or None."""
+        days_until_expiry = (locker.premium_expires_at - today).days
+        # Any day in the last week, once per term: a missed cron run on day 7
+        # no longer skips the reminder.
+        if (0 < days_until_expiry <= 7 and locker.payment_grace_until is None
+                and locker.renewal_reminder_sent_for != locker.premium_expires_at):
+            if not dry_run:
+                renewal_link = settings.SITE_URL + reverse('accounts:subscription')
+                components = [
+                    {
+                        "type": "body",
+                        "parameters": [
+                            {"type": "text", "text": locker.user.get_full_name()},
+                            {"type": "text", "text": locker.premium_expires_at.strftime('%d %b %Y')},
+                            {"type": "text", "text": renewal_link},
+                        ]
+                    }
+                ]
+                locker.renewal_reminder_sent_for = locker.premium_expires_at
+                locker.save(update_fields=['renewal_reminder_sent_for'])
+                send_notification(locker.user, 'premium_renewal_reminder', components=components)
+            return 'reminded'
+        if today >= locker.premium_expires_at and locker.payment_grace_until is None:
+            if not dry_run:
+                batch_billing.enter_grace_period(locker, today)
+            return 'grace'
+        if (
+            locker.payment_grace_until is not None
+            and today > timezone.localtime(locker.payment_grace_until).date()
+        ):
+            if not dry_run:
+                batch_billing.resolve_grace_period(locker, today, payment_succeeded=False)
+                locker.premium_expires_at = None
+                locker.save(update_fields=['premium_expires_at'])
+            return 'downgraded'
+        return None

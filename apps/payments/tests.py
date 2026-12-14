@@ -1569,3 +1569,84 @@ class RefundUpdatesShipmentTests(TestCase):
     def test_partial_refund_leaves_shipment_paid(self):
         self._refund(self._payment(refund_amount=Decimal('200.00')))
         self.assertEqual(self.shipment.payment_status, 'paid')
+
+
+class LowMoneyFixesTests(TestCase):
+    """Low-group money fixes: exact Decimal shipping price, stale premium
+    order not reused, no paying for a cancelled shipment, rate slab checks."""
+
+    def setUp(self):
+        self.user = User.objects.create(email='low-money@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.user)
+        self.client.force_login(self.user)
+
+    # 1 -- float maths
+    def test_per_kg_price_is_exact_decimal(self):
+        from apps.content.models import ShippingRate, ShippingZone
+        zone = ShippingZone.objects.create(name='Z', countries='US')
+        rate = ShippingRate(zone=zone, min_weight=Decimal('0'), max_weight=Decimal('5'),
+                            rate_type='per_kg', price=Decimal('1111.10'))
+        # float: 0.45 * 1111.1 = 499.994999... -> 499.99
+        self.assertEqual(rate.calculate_price(Decimal('0.45')), Decimal('500.00'))
+        rate.price = Decimal('105.30')
+        self.assertEqual(rate.calculate_price(Decimal('1.15')), Decimal('121.10'))  # float: 121.09
+
+    # 2 -- premium price changed while an order was pending
+    def test_stale_premium_order_is_not_reused(self):
+        settings = AppSettings.get_settings()
+        settings.premium_annual_price = Decimal('2999.00')
+        settings.save()
+        url = reverse('payments:premium_create_order')
+        p1, p2, p3 = _enable_razorpay('order_old_price')
+        with p1, p2, p3:
+            self.client.post(url)
+        settings = AppSettings.get_settings()
+        settings.premium_annual_price = Decimal('3499.00')
+        settings.save()
+        p1, p2, p3 = _enable_razorpay('order_new_price')
+        with p1, p2, p3:
+            data = self.client.post(url).json()
+        self.assertEqual((data['order_id'], data['amount']), ('order_new_price', 349900))
+        old = Payment.objects.get(razorpay_order_id='order_old_price')
+        self.assertEqual(old.status, 'failed')
+
+    # 3 -- cancelled shipment
+    def _shipment(self, status):
+        return Shipment.objects.create(
+            user=self.user, shipment_type='international', status=status, recipient_name='J',
+            address_line1='1', city='X', state='Y', postal_code='1', country='United States',
+            shipping_cost=Decimal('800.00'), currency='INR')
+
+    def test_cannot_create_an_order_for_a_cancelled_shipment(self):
+        shipment = self._shipment('cancelled')
+        p1, p2, p3 = _enable_razorpay('order_cancelled')
+        with p1, p2, p3:
+            response = self.client.post(django_reverse('payments:create_order',
+                                                       kwargs={'shipment_pk': shipment.pk}))
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Payment.objects.filter(shipment=shipment).exists())
+
+    def test_capture_after_cancellation_is_flagged_not_applied(self):
+        from apps.payments.views import _shipment_payment_problem
+        shipment = self._shipment('cancelled')
+        payment = Payment(user=self.user, shipment=shipment, amount=Decimal('800.00'),
+                          notes='{"shipping_due": "800.00"}')
+        self.assertEqual(_shipment_payment_problem(payment, shipment), 'shipment cancelled')
+
+    # 4 -- rate slabs
+    def test_inverted_and_overlapping_slabs_are_rejected(self):
+        from django.core.exceptions import ValidationError
+        from apps.content.models import ShippingRate, ShippingZone
+        zone = ShippingZone.objects.create(name='Z2', countries='US')
+        ShippingRate.objects.create(zone=zone, min_weight=Decimal('0'), max_weight=Decimal('2'),
+                                    price=Decimal('500'))
+        inverted = ShippingRate(zone=zone, min_weight=Decimal('5'), max_weight=Decimal('3'), price=Decimal('1'))
+        overlapping = ShippingRate(zone=zone, min_weight=Decimal('1'), max_weight=Decimal('4'), price=Decimal('1'))
+        adjacent = ShippingRate(zone=zone, min_weight=Decimal('2'), max_weight=Decimal('4'), price=Decimal('1'))
+        other_service = ShippingRate(zone=zone, service_type='express', min_weight=Decimal('1'),
+                                     max_weight=Decimal('4'), price=Decimal('1'))
+        for bad in (inverted, overlapping):
+            with self.assertRaises(ValidationError):
+                bad.full_clean()
+        adjacent.full_clean()        # 2 kg starts where the last slab ends (max is exclusive)
+        other_service.full_clean()   # a different service may overlap

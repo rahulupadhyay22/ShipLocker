@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from io import StringIO
 from unittest.mock import patch
 
 from django.core.management import call_command
@@ -32,10 +33,10 @@ class SyncPremiumRenewalsCommandTests(TestCase):
         self.assertIsNone(locker.payment_grace_until)
         self.assertEqual(locker.plan_type, 'paid')
 
-    def test_reminder_sent_exactly_at_seven_days_out(self):
+    def test_reminder_sent_at_seven_days_out(self):
         today = timezone.localdate()
         locker_due = _make_locker('reminder-due@example.com', premium_expires_at=today + timedelta(days=7))
-        _make_locker('reminder-not-due@example.com', premium_expires_at=today + timedelta(days=6))
+        _make_locker('reminder-not-due@example.com', premium_expires_at=today + timedelta(days=8))
 
         with patch('apps.accounts.management.commands.sync_premium_renewals.send_notification') as mock_notify:
             call_command('sync_premium_renewals')
@@ -118,3 +119,47 @@ class SyncPremiumRenewalsCommandTests(TestCase):
 
         mock_notify.assert_called_once()
         mock_grace.assert_not_called()
+
+
+class RenewalReminderCatchUpTests(TestCase):
+    """The reminder used to fire only when days_until_expiry == 7 exactly, so a
+    missed cron day skipped it; now any day in the last week, once per term."""
+
+    def _run(self):
+        with patch('apps.accounts.management.commands.sync_premium_renewals.send_notification') as notify:
+            call_command('sync_premium_renewals', stdout=StringIO())
+        return notify.call_count
+
+    def test_missed_day_seven_still_gets_a_reminder_once(self):
+        locker = _make_locker('catchup@example.com', premium_expires_at=timezone.localdate() + timedelta(days=5))
+        self.assertEqual(self._run(), 1)
+        self.assertEqual(self._run(), 0)  # not again the next day
+        locker.refresh_from_db()
+        self.assertEqual(locker.renewal_reminder_sent_for, locker.premium_expires_at)
+
+    def test_renewal_rearms_the_reminder(self):
+        today = timezone.localdate()
+        locker = _make_locker('rearm@example.com', premium_expires_at=today + timedelta(days=3))
+        self._run()
+        Locker.objects.filter(pk=locker.pk).update(premium_expires_at=today + timedelta(days=6))
+        self.assertEqual(self._run(), 1)
+
+    def test_a_failing_step_rolls_back_that_lockers_changes(self):
+        today = timezone.localdate()
+        locker = _make_locker('atomic@example.com', premium_expires_at=today - timedelta(days=10))
+        Locker.objects.filter(pk=locker.pk).update(payment_grace_until=timezone.now() - timedelta(days=2))
+        real_save = Locker.save
+
+        def save_failing_on_expiry(self, *args, **kwargs):
+            # The downgrade's last step fails after the grace period was cleared.
+            if kwargs.get('update_fields') == ['premium_expires_at']:
+                raise RuntimeError('db blip')
+            return real_save(self, *args, **kwargs)
+
+        with patch.object(Locker, 'save', save_failing_on_expiry):
+            out = StringIO()
+            call_command('sync_premium_renewals', stdout=out)
+        self.assertIn('errors: 1', out.getvalue())
+        locker.refresh_from_db()
+        self.assertEqual(locker.premium_expires_at, today - timedelta(days=10))
+        self.assertIsNotNone(locker.payment_grace_until)
