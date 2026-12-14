@@ -333,6 +333,17 @@ if REDIS_URL:
     SESSION_ENGINE = 'django.contrib.sessions.backends.cache'
     SESSION_CACHE_ALIAS = 'default'
 else:
+    # LocMemCache is per process: with several gunicorn workers every rate
+    # limit / lockout counter (RateLimitMiddleware, OTP attempts, circuit
+    # breaker) is split across workers, so "5 tries" becomes ~5 per worker
+    # and lockouts are inconsistent. Never acceptable in production.
+    # ALLOW_NO_REDIS=true is an explicit, temporary escape hatch only.
+    if not DEBUG and os.getenv('ALLOW_NO_REDIS', '').strip().lower() != 'true':
+        raise RuntimeError(
+            'REDIS_URL environment variable must be set when DEBUG=False '
+            '(rate limits and login lockouts need a shared cache). '
+            'Set ALLOW_NO_REDIS=true only as a temporary override.'
+        )
     CACHES = {
         'default': {
             'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',

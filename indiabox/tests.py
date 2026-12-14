@@ -4,7 +4,7 @@ import time
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase, RequestFactory, override_settings
+from django.test import SimpleTestCase, TestCase, RequestFactory, override_settings
 
 from indiabox.middleware import RateLimitMiddleware
 from indiabox.validators import (
@@ -371,3 +371,45 @@ class OtpBruteForceTests(TestCase):
                 codes.append(resp.status_code)
         self.assertNotIn(403, codes[:5])
         self.assertEqual(codes[5:], [403, 403])
+
+
+class ProductionRequiresRedisTests(SimpleTestCase):
+    """With DEBUG=False the app must refuse to start without REDIS_URL:
+    the per-process LocMemCache fallback splits every rate-limit counter
+    across gunicorn workers. Run in a subprocess because settings are read
+    once at import."""
+
+    def _load_settings(self, **env):
+        import os
+        import subprocess
+        import sys
+        from django.conf import settings
+        base = dict(os.environ, DEBUG='False', SECRET_KEY='test-secret', REDIS_URL='',
+                    DATABASE_URL='', DATABASE_POOLER_URL='', SUPABASE_POOLER_URL='', ALLOW_NO_REDIS='')
+        base.update(env)
+        return subprocess.run(
+            [sys.executable, '-c', 'import django; django.setup(); from django.conf import settings; '
+                                   'print(settings.CACHES["default"]["BACKEND"])'],
+            env=dict(base, DJANGO_SETTINGS_MODULE='indiabox.settings'),
+            cwd=str(settings.BASE_DIR), capture_output=True, text=True, timeout=120,
+        )
+
+    def test_production_without_redis_refuses_to_start(self):
+        result = self._load_settings()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('REDIS_URL environment variable must be set', result.stderr)
+
+    def test_explicit_override_allows_locmem(self):
+        result = self._load_settings(ALLOW_NO_REDIS='true')
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn('LocMemCache', result.stdout)
+
+    def test_debug_still_allows_locmem(self):
+        result = self._load_settings(DEBUG='True')
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn('LocMemCache', result.stdout)
+
+    def test_production_with_redis_url_uses_redis(self):
+        result = self._load_settings(REDIS_URL='redis://localhost:6379/0')
+        self.assertEqual(result.returncode, 0, result.stderr[-500:])
+        self.assertIn('RedisCache', result.stdout)
