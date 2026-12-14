@@ -221,3 +221,46 @@ class ParcelDetailTimelineTests(TestCase):
         response = self._get(parcel)
         self.assertContains(response, 'Shipped to You')
         self.assertNotContains(response, 'Return Requested')
+
+
+class ReturnStatusRaceTests(TestCase):
+    """H8: eligibility must be re-checked after the row lock, so a return
+    racing a shipment/discard/second return can't overwrite its status."""
+
+    def setUp(self):
+        self.user = User.objects.create(email='return-race@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.user)
+        self.parcel = Parcel.objects.create(locker=self.locker, item_name='Shoes', status='approved')
+        self.client.force_login(self.user)
+        self.url = reverse('locker:request_return', kwargs={'pk': self.parcel.pk})
+
+    def test_free_return_rechecks_status_after_lock(self):
+        stale = Parcel.objects.get(pk=self.parcel.pk)  # read while still 'approved'
+        Parcel.objects.filter(pk=self.parcel.pk).update(status='shipped')  # concurrent change
+
+        with patch('apps.content.services.get_service_charge', return_value=None), \
+                patch('apps.locker.views.get_object_or_404', return_value=stale):
+            response = self.client.post(self.url, {'reason': 'Wrong size'})
+
+        self.assertEqual(response.status_code, 400)
+        self.parcel.refresh_from_db()
+        self.assertEqual(self.parcel.status, 'shipped')
+        self.assertFalse(ReturnRequest.objects.filter(parcel=self.parcel).exists())
+
+    def test_double_free_return_creates_one_request(self):
+        with patch('apps.content.services.get_service_charge', return_value=None):
+            self.client.post(self.url, {'reason': 'Wrong size'})
+            second = self.client.post(self.url, {'reason': 'Wrong size'})
+        self.assertEqual(second.status_code, 400)
+        self.assertEqual(ReturnRequest.objects.filter(parcel=self.parcel).count(), 1)
+
+    def test_paid_return_for_ineligible_parcel_is_flagged_for_refund(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        Parcel.objects.filter(pk=self.parcel.pk).update(status='shipped')
+        payment = Payment.objects.create(
+            user=self.user, amount=Decimal('199.00'), payment_type='return_service_charge',
+            status='captured', notes=json.dumps({'parcel_id': str(self.parcel.pk), 'reason': 'x'}),
+        )
+        self.assertFalse(apply_payment_captured_side_effects(payment))
+        payment.refresh_from_db()
+        self.assertIn('REFUND REQUIRED', payment.failure_reason)

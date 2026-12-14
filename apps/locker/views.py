@@ -263,6 +263,10 @@ class CreateReturnPaymentOrderView(LoginRequiredMixin, View):
             from .services.returns import create_return_request
             with transaction.atomic():
                 parcel = Parcel.objects.select_for_update().get(pk=parcel.pk)
+                # Re-check under the lock: the check above read an unlocked
+                # row, so a concurrent ship/discard/return may have won.
+                if parcel.status not in ('action_required', 'approved'):
+                    return JsonResponse({'error': 'Return cannot be requested for this parcel.'}, status=400)
                 create_return_request(parcel, reason)
             return JsonResponse({'status': 'success'})
 

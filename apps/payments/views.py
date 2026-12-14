@@ -233,7 +233,10 @@ def apply_payment_captured_side_effects(payment):
         _activate_premium_subscription(payment)
     elif payment.payment_type == 'return_service_charge':
         from apps.locker.services.returns import finalize_return_request
-        finalize_return_request(payment)
+        problem = finalize_return_request(payment)
+        if problem:
+            _flag_for_refund(payment, problem)
+            return False
     return True
 
 

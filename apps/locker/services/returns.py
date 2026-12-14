@@ -30,7 +30,10 @@ def finalize_return_request(payment):
     checkout was in flight. If so, the charge stays captured (Razorpay has
     already taken the money) but no request is created — logged loudly so
     staff can issue a manual refund, since there's nothing safe to reverse
-    here automatically."""
+    here automatically.
+
+    Returns None on success, or the reason the return could not be created
+    (the caller flags the payment REFUND REQUIRED)."""
     from .. import models
 
     notes = {}
@@ -52,7 +55,7 @@ def finalize_return_request(payment):
                 f"Return service charge captured but parcel not found: "
                 f"payment={payment.pk} parcel_id={parcel_id!r} — needs manual refund"
             )
-            return
+            return 'parcel not found'
 
         if parcel.status not in ('action_required', 'approved'):
             logger.error(
@@ -60,6 +63,7 @@ def finalize_return_request(payment):
                 f"(status={parcel.status}): payment={payment.pk} parcel={parcel.pk} "
                 f"— needs manual refund"
             )
-            return
+            return f'parcel no longer eligible for return (status={parcel.status})'
 
         create_return_request(parcel, reason)
+    return None
