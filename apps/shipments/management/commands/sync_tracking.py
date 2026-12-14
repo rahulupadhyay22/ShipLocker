@@ -14,7 +14,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
 from apps.shipments.models import Shipment, TrackingEvent
-from apps.shipments.services.carrier_factory import CarrierFactory
+from apps.shipments.services.carrier_factory import CarrierFactory, should_apply_carrier_status
 import logging
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,7 @@ class Command(BaseCommand):
         
         old_status = shipment.status
         new_status = result.status
-        status_changed = bool(new_status) and old_status != new_status
+        status_changed = should_apply_carrier_status(old_status, new_status)
 
         # Existing (status, timestamp) pairs for this shipment, one query instead of one per event
         existing_keys = set(

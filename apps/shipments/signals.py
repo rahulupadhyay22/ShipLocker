@@ -56,7 +56,7 @@ def sync_tracking_on_number_change(sender, instance, created, **kwargs):
     1. A new tracking number is added
     2. The tracking number is changed
     """
-    from .services.carrier_factory import CarrierFactory
+    from .services.carrier_factory import CarrierFactory, should_apply_carrier_status
     
     # Skip if no tracking number
     if not instance.tracking_number:
@@ -92,7 +92,7 @@ def sync_tracking_on_number_change(sender, instance, created, **kwargs):
             return
         
         # Update status if we got a valid one
-        if result.status and result.status != instance.status:
+        if should_apply_carrier_status(instance.status, result.status):
             # Use update() to avoid triggering signal again
             Shipment.objects.filter(pk=instance.pk).update(
                 status=result.status
