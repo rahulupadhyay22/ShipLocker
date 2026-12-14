@@ -26,7 +26,8 @@ def make_user_locker(email='approver@example.com'):
 
 
 def make_action_required_parcel(locker, **extra):
-    defaults = dict(locker=locker, status='action_required', item_name='', weight_kg=Decimal('1.0'))
+    defaults = dict(locker=locker, status='action_required', weight_kg=Decimal('1.0'),
+                    item_name='Shoes', category='clothing', customs_description='Running shoes')
     defaults.update(extra)
     return Parcel.objects.create(**defaults)
 
@@ -57,14 +58,42 @@ class ApproveParcelValidFieldsTests(TestCase):
         self.assertEqual(self.parcel.category, 'sports')
         self.assertEqual(self.parcel.customs_description, 'A pair of running shoes')
 
-    def test_blank_optional_fields_accepted(self):
-        """item_name/category/customs_description are all optional -- an
-        approval with none of them supplied must still succeed."""
+    def test_omitted_fields_keep_existing_declaration(self):
+        """A field absent from POST leaves the parcel's existing value; a
+        parcel that already has a complete declaration still approves."""
         response = self.client.post(self.url, {})
 
         self.assertRedirects(response, reverse('locker:ready_to_ship'))
         self.parcel.refresh_from_db()
         self.assertEqual(self.parcel.status, 'approved')
+
+    def test_blank_declaration_rejected(self):
+        """Customs data is required at approval (server-side, not just the
+        HTML 'required'): a parcel with no item name / category / customs
+        description cannot be approved, whether fields are omitted or empty."""
+        blank = make_action_required_parcel(self.locker, item_name='', category='', customs_description='')
+        url = reverse('locker:approve_parcel', kwargs={'pk': blank.pk})
+        for data in ({}, {'item_name': '', 'category': '', 'customs_description': ''}):
+            with self.subTest(data=data):
+                response = self.client.post(url, data, follow=True)
+                self.assertRedirects(response, reverse('locker:parcel_detail', kwargs={'pk': blank.pk}))
+                blank.refresh_from_db()
+                self.assertEqual(blank.status, 'action_required')
+
+    def test_missing_fields_named_in_message(self):
+        blank = make_action_required_parcel(self.locker, item_name='', category='', customs_description='')
+        url = reverse('locker:approve_parcel', kwargs={'pk': blank.pk})
+        response = self.client.post(url, {}, follow=True)
+        self.assertContains(response, 'Please fill in: Item name, Category, Customs description')
+
+    def test_each_declaration_field_required(self):
+        for field in ('item_name', 'category', 'customs_description'):
+            with self.subTest(field=field):
+                parcel = make_action_required_parcel(self.locker)
+                url = reverse('locker:approve_parcel', kwargs={'pk': parcel.pk})
+                self.client.post(url, {field: ''})
+                parcel.refresh_from_db()
+                self.assertEqual(parcel.status, 'action_required')
 
     def test_non_approvable_status_rejected(self):
         self.parcel.status = 'approved'
@@ -145,11 +174,13 @@ class ApproveParcelCategoryTests(TestCase):
         self.assertIn("['Invalid category.']", messages)
         self.parcel.refresh_from_db()
         self.assertEqual(self.parcel.status, 'action_required')
-        self.assertEqual(self.parcel.category, '')
+        self.assertEqual(self.parcel.category, 'clothing')  # unchanged
 
-    def test_blank_category_accepted(self):
+    def test_blank_category_rejected(self):
         response = self.client.post(self.url, {'category': ''})
-        self.assertRedirects(response, reverse('locker:ready_to_ship'))
+        self.assertRedirects(response, reverse('locker:parcel_detail', kwargs={'pk': self.parcel.pk}))
+        self.parcel.refresh_from_db()
+        self.assertEqual(self.parcel.status, 'action_required')
 
     def test_all_valid_category_choices_accepted(self):
         for code, _label in Parcel.CATEGORY_CHOICES:

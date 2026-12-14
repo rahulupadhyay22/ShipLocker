@@ -208,6 +208,18 @@ class ApproveParcelView(LoginRequiredMixin, View):
             if cleaned['customs_description'] is not None:
                 parcel.customs_description = cleaned['customs_description']
 
+            # These feed the customs declaration. The page marks them
+            # required, but that's only HTML -- enforce it here, on the
+            # parcel's resulting values (submitted now or already on file).
+            missing = [label for field, label in (
+                ('item_name', 'Item name'),
+                ('category', 'Category'),
+                ('customs_description', 'Customs description'),
+            ) if not (getattr(parcel, field) or '').strip()]
+            if missing:
+                messages.error(request, f"Please fill in: {', '.join(missing)}")
+                return redirect('locker:parcel_detail', pk=pk)
+
             # Handle invoice upload
             invoice_file = cleaned['invoice']
             if invoice_file:
