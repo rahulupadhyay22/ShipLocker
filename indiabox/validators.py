@@ -118,15 +118,21 @@ def validate_email(email):
 
 
 def validate_phone(phone):
-    """Validate phone number format."""
-    # Remove common separators
+    """Validate phone number format and return it normalized.
+
+    Separators (spaces, dashes, brackets, dots) are stripped before the
+    7-15 digit check, and the stripped value is what's returned: callers
+    must SAVE the return value, not the raw input. The raw input can be far
+    longer than the 20-char phone columns (e.g. "1-2-3-...-5" is 29 chars)
+    and would crash the save with a DataError (500) on Postgres.
+    """
     cleaned = re.sub(r'[\s\-\(\)\.]', '', phone)
-    
+
     # Must start with + or digit, contain only digits after
     if not re.match(r'^\+?\d{7,15}$', cleaned):
         raise ValidationError('Invalid phone number format.')
-    
-    return True
+
+    return cleaned
 
 
 def validate_otp(otp):

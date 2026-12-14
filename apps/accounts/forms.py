@@ -68,7 +68,7 @@ class ProfileUpdateForm(forms.Form):
         phone = self.data.get('phone', self.user.phone)
         if phone:
             try:
-                validate_phone(phone)
+                phone = validate_phone(phone)
             except ValidationError as e:
                 raise ValidationError(str(e))
         cleaned_data['phone'] = phone
@@ -76,7 +76,7 @@ class ProfileUpdateForm(forms.Form):
         whatsapp_number = self.data.get('whatsapp_number', self.user.whatsapp_number)
         if whatsapp_number:
             try:
-                validate_phone(whatsapp_number)
+                whatsapp_number = validate_phone(whatsapp_number)
             except ValidationError as e:
                 raise ValidationError(str(e))
         cleaned_data['whatsapp_number'] = whatsapp_number
@@ -107,9 +107,7 @@ class SavedAddressForm(forms.ModelForm):
         }
 
     def clean_recipient_phone(self):
-        phone = self.cleaned_data['recipient_phone']
-        validate_phone(phone)
-        return phone
+        return validate_phone(self.cleaned_data['recipient_phone'])
 
     def clean(self):
         cleaned_data = super().clean()

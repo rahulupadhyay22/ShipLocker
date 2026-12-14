@@ -46,7 +46,7 @@ class ShipmentCreateForm(forms.Form):
     def clean_recipient_phone(self):
         phone = self.cleaned_data.get('recipient_phone', '')
         if phone:
-            validate_phone(phone)
+            phone = validate_phone(phone)
         return phone
 
     def clean_recipient_email(self):
