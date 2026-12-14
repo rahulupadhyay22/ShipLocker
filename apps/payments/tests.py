@@ -1011,3 +1011,294 @@ class CreatePaymentOrderAddonsAlreadyPaidTests(TestCase):
         self.assertEqual(response.json()['amount'], 5000)
         payment = Payment.objects.get(shipment=self.shipment)
         self.assertEqual(payment.amount, Decimal('50.00'))
+
+
+class PaymentReplayProtectionTests(TestCase):
+    """C1: a captured/refunded payment must never re-run capture side effects,
+    whether via a bad-signature verify flipping it to 'failed' first, a
+    re-verify on a refunded payment, or a late payment.failed webhook."""
+
+    def setUp(self):
+        # Rate-limit counters live in the cache; don't let this class's
+        # webhook calls bleed into (or be blocked by) other test classes.
+        from django.core.cache import cache
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user = User.objects.create(email='replay@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.user)
+        self.client.force_login(self.user)
+        self.payment = Payment.objects.create(
+            user=self.user, amount=Decimal('2999.00'), payment_type='premium_subscription',
+            payment_method='razorpay', status='pending', razorpay_order_id='order_replay_1',
+        )
+        self.url = reverse('payments:verify')
+        self.body = json.dumps({
+            'razorpay_order_id': 'order_replay_1',
+            'razorpay_payment_id': 'pay_replay_1',
+            'razorpay_signature': 'sig_replay_1',
+        })
+        settings = AppSettings.get_settings()
+        settings.razorpay_webhook_secret = 'test_webhook_secret'
+        settings.save()
+
+    def _verify(self, valid):
+        with patch('apps.payments.services.RazorpayService.verify_payment_signature', return_value=valid):
+            return self.client.post(self.url, data=self.body, content_type='application/json')
+
+    def _webhook(self, event):
+        payload = json.dumps({
+            'event': event,
+            'payload': {'payment': {'entity': {'order_id': 'order_replay_1', 'id': 'pay_replay_1'}}},
+        }).encode('utf-8')
+        sig = hmac.new(b'test_webhook_secret', payload, hashlib.sha256).hexdigest()
+        resp = self.client.post(
+            reverse('payments:razorpay_webhook'), data=payload,
+            content_type='application/json', HTTP_X_RAZORPAY_SIGNATURE=sig,
+        )
+        self.assertEqual(resp.status_code, 200)
+        return resp
+
+    def test_bad_then_good_signature_loop_extends_once(self):
+        today = timezone.localdate()
+        self.assertEqual(self._verify(True).status_code, 200)
+        for _ in range(3):
+            self.assertEqual(self._verify(False).status_code, 400)
+            self.payment.refresh_from_db()
+            self.assertEqual(self.payment.status, 'captured')
+            self._verify(True)
+
+        self.locker.refresh_from_db()
+        self.assertEqual(self.locker.premium_expires_at, today + timedelta(days=365))
+
+    def test_refunded_payment_cannot_be_recaptured(self):
+        self.payment.status = 'refunded'
+        self.payment.save()
+        self._verify(True)
+        self._webhook('payment.captured')
+
+        self.payment.refresh_from_db()
+        self.locker.refresh_from_db()
+        self.assertEqual(self.payment.status, 'refunded')
+        self.assertNotEqual(self.locker.plan_type, 'paid')
+
+    def test_late_failed_webhook_does_not_overwrite_capture(self):
+        today = timezone.localdate()
+        self._verify(True)
+        self._webhook('payment.failed')
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, 'captured')
+
+        self._webhook('payment.captured')
+        self.locker.refresh_from_db()
+        self.assertEqual(self.locker.premium_expires_at, today + timedelta(days=365))
+
+    def test_failed_attempt_then_successful_retry_still_captures(self):
+        self._webhook('payment.failed')
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, 'failed')
+
+        self.assertEqual(self._verify(True).status_code, 200)
+        self.payment.refresh_from_db()
+        self.assertEqual(self.payment.status, 'captured')
+
+
+class StaleShipmentOrderTests(TestCase):
+    """H2: paying an old Razorpay order whose amount no longer matches the
+    shipment (e.g. created on Economy, then switched to Express) must not
+    mark the shipment paid. The money is recorded as captured and flagged
+    for refund."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user = User.objects.create(email='stale-order@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.user, plan_type='free')
+        self.shipment = Shipment.objects.create(
+            user=self.user, shipment_type='international', status='pending_payment',
+            recipient_name='Jane Doe', address_line1='1 Test Street', city='Testville',
+            state='Test State', postal_code='12345', country='United States',
+            shipping_cost=Decimal('500.00'), currency='INR',
+        )
+        self.client.force_login(self.user)
+        self.create_url = django_reverse('payments:create_order', kwargs={'shipment_pk': self.shipment.pk})
+
+    def _create_order(self, order_id):
+        p1, p2, p3 = _enable_razorpay(order_id)
+        with p1, p2, p3:
+            resp = self.client.post(self.create_url)
+        self.assertEqual(resp.status_code, 200)
+        return Payment.objects.get(razorpay_order_id=order_id)
+
+    def _verify(self, order_id):
+        body = json.dumps({
+            'razorpay_order_id': order_id,
+            'razorpay_payment_id': f'pay_{order_id}',
+            'razorpay_signature': 'sig',
+        })
+        with patch('apps.payments.services.RazorpayService.verify_payment_signature', return_value=True):
+            return self.client.post(reverse('payments:verify'), data=body, content_type='application/json')
+
+    def test_paying_superseded_cheaper_order_does_not_mark_shipment_paid(self):
+        old = self._create_order('order_economy')
+        self.shipment.shipping_cost = Decimal('900.00')  # switched to express
+        self.shipment.save()
+        self._create_order('order_express')  # supersedes the economy order
+
+        resp = self._verify('order_economy')
+        self.assertNotEqual(resp.status_code, 200)
+
+        self.shipment.refresh_from_db()
+        old.refresh_from_db()
+        self.assertNotEqual(self.shipment.payment_status, 'paid')
+        self.assertEqual(old.status, 'captured')  # money really was taken
+        self.assertIn('REFUND REQUIRED', old.failure_reason)
+
+        # Re-verifying the flagged order must not report success either.
+        self.assertNotEqual(self._verify('order_economy').status_code, 200)
+
+        # The correct, current order still works.
+        self.assertEqual(self._verify('order_express').status_code, 200)
+        self.shipment.refresh_from_db()
+        self.assertEqual(self.shipment.payment_status, 'paid')
+
+    def test_storage_charge_accruing_after_order_does_not_block_payment(self):
+        self._create_order('order_with_storage_later')
+        _make_batch_charge(self.locker, amount=Decimal('50.00'), amount_standard=Decimal('50.00'))
+
+        self.assertEqual(self._verify('order_with_storage_later').status_code, 200)
+        self.shipment.refresh_from_db()
+        self.assertEqual(self.shipment.payment_status, 'paid')
+
+    def test_second_payment_for_already_paid_shipment_is_flagged(self):
+        notes = json.dumps({'shipping_due': '500.00', 'consolidation_due': '0.00',
+                            'addons_due': '0.00', 'storage_due': '0.00', 'batch_charge_ids': []})
+        for oid in ('order_dup_1', 'order_dup_2'):
+            Payment.objects.create(
+                user=self.user, shipment=self.shipment, amount=Decimal('500.00'),
+                payment_method='razorpay', status='pending', razorpay_order_id=oid, notes=notes,
+            )
+        self.assertEqual(self._verify('order_dup_1').status_code, 200)
+        self.assertNotEqual(self._verify('order_dup_2').status_code, 200)
+        dup = Payment.objects.get(razorpay_order_id='order_dup_2')
+        self.assertEqual(dup.status, 'captured')
+        self.assertIn('REFUND REQUIRED', dup.failure_reason)
+
+
+class RazorpayWebhookNotRateLimitedTests(TestCase):
+    """Razorpay delivers every webhook from a small set of IPs; the public
+    per-IP rate limit (30/hour) must not apply, or captures get dropped."""
+
+    def test_many_webhooks_from_one_ip_all_accepted(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.addCleanup(cache.clear)
+        settings = AppSettings.get_settings()
+        settings.razorpay_webhook_secret = 'test_webhook_secret'
+        settings.save()
+        payload = json.dumps({'event': 'order.paid', 'payload': {}}).encode('utf-8')
+        sig = hmac.new(b'test_webhook_secret', payload, hashlib.sha256).hexdigest()
+        for _ in range(40):
+            resp = self.client.post(
+                reverse('payments:razorpay_webhook'), data=payload,
+                content_type='application/json', HTTP_X_RAZORPAY_SIGNATURE=sig,
+            )
+            self.assertEqual(resp.status_code, 200)
+
+
+def _ts_quotation(req, total):
+    return PersonalShopQuotation.objects.create(
+        request=req, subtotal=total, total_amount=total,
+        valid_until=timezone.now() + timedelta(hours=48),
+    )
+
+
+class StaleTrunkAssistOrderTests(TestCase):
+    """H3: a TrunkAssist payment may only approve the quotation it was
+    created for, at the amount it was created for. Otherwise: captured,
+    flagged REFUND REQUIRED, request not marked paid."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.addCleanup(cache.clear)
+        self.user = User.objects.create(email='stale-ts@example.com', is_active=True)
+        self.req = _make_personal_shop_request(self.user)
+        self.q1 = _ts_quotation(self.req, Decimal('100.00'))
+        self.req.active_quotation = self.q1
+        self.req.status = 'quotation_ready'
+        self.req.save()
+        self.client.force_login(self.user)
+
+    def _create_order(self, order_id):
+        p1, p2, p3 = _enable_razorpay(order_id)
+        with p1, p2, p3:
+            resp = self.client.post(django_reverse('personal_shop:quotation_pay', kwargs={'pk': self.req.pk}))
+        self.assertEqual(resp.status_code, 200)
+        return Payment.objects.get(razorpay_order_id=order_id)
+
+    def _verify(self, order_id):
+        body = json.dumps({'razorpay_order_id': order_id, 'razorpay_payment_id': f'pay_{order_id}',
+                           'razorpay_signature': 'sig'})
+        with patch('apps.payments.services.RazorpayService.verify_payment_signature', return_value=True):
+            return self.client.post(reverse('payments:verify'), data=body, content_type='application/json')
+
+    def _assert_flagged(self, payment, resp):
+        self.assertEqual(resp.status_code, 409)
+        payment.refresh_from_db()
+        self.req.refresh_from_db()
+        self.assertEqual(payment.status, 'captured')
+        self.assertIn('REFUND REQUIRED', payment.failure_reason)
+        self.assertNotEqual(self.req.status, 'paid')
+
+    def test_old_order_cannot_approve_newer_quotation(self):
+        old = self._create_order('order_q1')
+        self.q1.status = 'expired'  # only one pending quotation per request
+        self.q1.save()
+        q2 = _ts_quotation(self.req, Decimal('50000.00'))
+        self.req.active_quotation = q2
+        self.req.save()
+
+        self._assert_flagged(old, self._verify('order_q1'))
+        q2.refresh_from_db()
+        self.assertEqual(q2.status, 'pending')
+
+    def test_quotation_total_raised_after_order_is_flagged(self):
+        old = self._create_order('order_q1_raised')
+        self.q1.total_amount = Decimal('500.00')
+        self.q1.save()
+        self._assert_flagged(old, self._verify('order_q1_raised'))
+
+    def test_payment_after_cancellation_is_flagged(self):
+        old = self._create_order('order_q1_cancel')
+        PersonalShopRequest.objects.filter(pk=self.req.pk).update(status='cancelled')
+        resp = self._verify('order_q1_cancel')
+        self.assertEqual(resp.status_code, 409)
+        old.refresh_from_db()
+        self.assertIn('REFUND REQUIRED', old.failure_reason)
+
+    def test_matching_order_marks_paid(self):
+        self._create_order('order_q1_ok')
+        self.assertEqual(self._verify('order_q1_ok').status_code, 200)
+        self.req.refresh_from_db()
+        self.q1.refresh_from_db()
+        self.assertEqual(self.req.status, 'paid')
+        self.assertEqual(self.q1.status, 'approved')
+
+
+class RefundRequiredAdminFilterTests(TestCase):
+    def test_filter_lists_only_flagged_payments(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from apps.payments.admin import PaymentAdmin, RefundRequiredFilter
+
+        user = User.objects.create(email='filter@example.com', is_active=True)
+        flagged = Payment.objects.create(user=user, amount=Decimal('10.00'), status='captured',
+                                         failure_reason='REFUND REQUIRED: order out of date')
+        Payment.objects.create(user=user, amount=Decimal('10.00'), status='captured')
+        Payment.objects.create(user=user, amount=Decimal('10.00'), status='failed',
+                               failure_reason='Signature verification failed')
+
+        request = RequestFactory().get('/', {'refund_required': 'yes'})
+        f = RefundRequiredFilter(request, {'refund_required': ['yes']}, Payment, PaymentAdmin(Payment, site))
+        self.assertEqual(list(f.queryset(request, Payment.objects.all())), [flagged])

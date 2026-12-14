@@ -1,5 +1,6 @@
 import uuid
 from decimal import Decimal
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models, transaction
 from apps.accounts.models import User
 from apps.locker.models import Parcel
@@ -450,7 +451,7 @@ class TrackingEvent(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     
     # Raw data from carrier API
-    raw_data = models.JSONField(default=dict, blank=True)
+    raw_data = models.JSONField(default=dict, blank=True, encoder=DjangoJSONEncoder)
     
     class Meta:
         verbose_name = 'Tracking Event'

@@ -60,8 +60,9 @@ def _handle_parcel_entered_warehouse(parcel, today):
     from .services import batch_billing
 
     batch = batch_billing.get_open_batch(parcel.locker)
-    if batch is not None:
-        batch_billing.add_parcel_to_batch(batch, today)
+    # add_parcel_to_batch returns None if that batch closed in the meantime
+    # (its last parcel left concurrently) -- fall through and open a new one.
+    if batch is not None and batch_billing.add_parcel_to_batch(batch, today) is not None:
         return
 
     try:

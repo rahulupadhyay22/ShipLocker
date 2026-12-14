@@ -25,7 +25,10 @@ class CircuitOpenError(Exception):
 
 
 class CircuitBreaker:
-    def __init__(self, name, fail_threshold=5, reset_timeout=60, max_concurrency=4):
+    def __init__(self, name, fail_threshold=5, reset_timeout=60, max_concurrency=4, ignore=None):
+        # ignore(exc) -> True for errors that prove the dependency is UP
+        # (e.g. a 4xx "wrong OTP"); those must not count toward opening.
+        self.ignore = ignore
         self.name = name
         self.fail_threshold = fail_threshold
         self.reset_timeout = reset_timeout
@@ -74,8 +77,9 @@ class CircuitBreaker:
 
         try:
             yield
-        except Exception:
-            self._record_failure()
+        except Exception as exc:
+            if not (self.ignore and self.ignore(exc)):
+                self._record_failure()
             raise
         else:
             self._record_success()

@@ -139,25 +139,39 @@ def create_batch(locker, today):
     return batch
 
 
+@transaction.atomic
 def add_parcel_to_batch(batch, today):
     """A parcel arrives while a batch is already open: join it. Never
     touches free_storage_end_date, never consumes a pass — the daily rate
-    is derived from current_parcel_count at billing time, not stored here."""
-    batch.current_parcel_count += 1
-    batch.save(update_fields=['current_parcel_count', 'updated_at'])
-    return batch
+    is derived from current_parcel_count at billing time, not stored here.
+
+    Locks the row and works on the fresh value: the caller's `batch` may be
+    stale (a concurrent parcel event changed the count, or closed the batch).
+    Returns None if the batch closed meanwhile, so the caller opens a new one."""
+    locked = Batch.objects.select_for_update().get(pk=batch.pk)
+    if locked.batch_status not in OPEN_BATCH_STATUSES:
+        return None
+    locked.current_parcel_count += 1
+    locked.save(update_fields=['current_parcel_count', 'updated_at'])
+    return locked
 
 
 @transaction.atomic
 def remove_parcel_from_batch(batch, today):
     """A parcel leaves the warehouse (shipped/returned/discarded). Decrements
     current_parcel_count and closes the batch via close_batch the moment it
-    hits 0 — closure and the 24-hour refund check always happen together."""
-    batch.current_parcel_count = max(0, batch.current_parcel_count - 1)
-    batch.save(update_fields=['current_parcel_count', 'updated_at'])
-    if batch.current_parcel_count == 0:
-        close_batch(batch, today)
-    return batch
+    hits 0 — closure and the 24-hour refund check always happen together.
+
+    Locks the row first so the decrement (and the close-at-0 decision) uses
+    the real current count, not a stale copy from before a concurrent event."""
+    locked = Batch.objects.select_for_update().get(pk=batch.pk)
+    if locked.batch_status not in OPEN_BATCH_STATUSES:
+        return locked  # already closed by a concurrent event; nothing to do
+    locked.current_parcel_count = max(0, locked.current_parcel_count - 1)
+    locked.save(update_fields=['current_parcel_count', 'updated_at'])
+    if locked.current_parcel_count == 0:
+        close_batch(locked, today)
+    return locked
 
 
 # ---------------------------------------------------------------------------

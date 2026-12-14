@@ -32,7 +32,9 @@ class RateLimitMiddleware:
         '/payments/create-order/': 'authenticated',
         '/payments/premium/create-order/': 'authenticated',
         '/payments/verify/': 'authenticated',
-        '/payments/webhook/razorpay/': 'public',
+        # Razorpay webhook deliberately NOT rate-limited: every delivery comes
+        # from a few Razorpay IPs (one shared counter), and HMAC verification
+        # already rejects forged calls. Limiting it drops real captures.
     }
 
     def __init__(self, get_response):
@@ -56,10 +58,8 @@ class RateLimitMiddleware:
 
     def _get_client_ip(self, request):
         """Get client IP address."""
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded_for:
-            return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', 'unknown')
+        from indiabox.client_ip import get_client_ip
+        return get_client_ip(request)
 
     def _check(self, request, path, category):
         limits = settings.RATE_LIMIT_SETTINGS[category]
@@ -67,10 +67,13 @@ class RateLimitMiddleware:
 
         keys = [f"rl:{category}:{path}:ip:{ip}"]
         if category == 'auth':
-            account = (
-                request.POST.get('email', '').strip().lower()
-                or request.session.get('pending_email', '')
-            )
+            if path == '/accounts/verify-otp/':
+                # VerifyOTPView checks the OTP against the session's email and
+                # ignores any POSTed one -- key on that, or an extra random
+                # 'email' field gives every guess a fresh counter.
+                account = (request.session.get('pending_email') or '').strip().lower()
+            else:
+                account = request.POST.get('email', '').strip().lower()
             if account:
                 keys.append(f"rl:{category}:{path}:acct:{account}")
 
@@ -198,10 +201,8 @@ class LoginAttemptMiddleware:
         return response
     
     def _get_client_ip(self, request):
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded_for:
-            return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', 'unknown')
+        from indiabox.client_ip import get_client_ip
+        return get_client_ip(request)
     
     def _record_failed_attempt(self, ip, email):
         cache_key = f"failed_login:{ip}:{email}"
