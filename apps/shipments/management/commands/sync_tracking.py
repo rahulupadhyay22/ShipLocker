@@ -115,30 +115,10 @@ class Command(BaseCommand):
             )
             return False
         
-        # Check if status changed
         old_status = shipment.status
         new_status = result.status
-        
-        if old_status == new_status:
-            self.stdout.write(f"    → No change (still {old_status})")
-            return False
-        
-        self.stdout.write(
-            self.style.SUCCESS(f"    → Status: {old_status} → {new_status}")
-        )
-        
-        if dry_run:
-            return True
-        
-        # Update shipment status
-        shipment.status = new_status
-        
-        # Update timestamps
-        if new_status == 'delivered' and not shipment.delivered_at:
-            shipment.delivered_at = result.timestamp or timezone.now()
-        elif new_status == 'dispatched' and not shipment.dispatched_at:
-            shipment.dispatched_at = result.timestamp or timezone.now()
-        
+        status_changed = bool(new_status) and old_status != new_status
+
         # Existing (status, timestamp) pairs for this shipment, one query instead of one per event
         existing_keys = set(
             TrackingEvent.objects.filter(shipment=shipment)
@@ -158,8 +138,28 @@ class Command(BaseCommand):
             if (event.get('status', ''), event.get('timestamp')) not in existing_keys
         ]
 
+        if not status_changed and not new_events:
+            self.stdout.write(f"    → No change (still {old_status})")
+            return False
+
+        if status_changed:
+            self.stdout.write(self.style.SUCCESS(f"    → Status: {old_status} → {new_status}"))
+        if new_events:
+            self.stdout.write(f"    → {len(new_events)} new tracking event(s)")
+
+        if dry_run:
+            return True
+
+        if status_changed:
+            shipment.status = new_status
+            if new_status == 'delivered' and not shipment.delivered_at:
+                shipment.delivered_at = result.timestamp or timezone.now()
+            elif new_status == 'dispatched' and not shipment.dispatched_at:
+                shipment.dispatched_at = result.timestamp or timezone.now()
+
         with transaction.atomic():
-            shipment.save()
+            if status_changed:
+                shipment.save()
             if new_events:
                 TrackingEvent.objects.bulk_create(new_events, batch_size=500)
 

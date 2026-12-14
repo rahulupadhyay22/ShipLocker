@@ -7,6 +7,7 @@ Contact BlueDart for API credentials and documentation.
 
 import os
 import requests
+from django.utils import timezone
 import logging
 from typing import Optional, Dict, Any
 from datetime import datetime
@@ -165,7 +166,7 @@ class BlueDartService:
                     # Try various date formats
                     for fmt in ['%Y-%m-%d %H:%M:%S', '%d-%m-%Y %H:%M:%S', '%Y-%m-%dT%H:%M:%S']:
                         try:
-                            timestamp = datetime.strptime(timestamp_str, fmt)
+                            timestamp = timezone.make_aware(datetime.strptime(timestamp_str, fmt))
                             break
                         except:
                             continue
@@ -183,7 +184,7 @@ class BlueDartService:
                     try:
                         for fmt in ['%Y-%m-%d %H:%M:%S', '%d-%m-%Y %H:%M:%S']:
                             try:
-                                event_timestamp = datetime.strptime(scan_date, fmt)
+                                event_timestamp = timezone.make_aware(datetime.strptime(scan_date, fmt))
                                 break
                             except:
                                 continue
