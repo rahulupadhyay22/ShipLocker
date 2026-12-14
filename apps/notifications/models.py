@@ -81,10 +81,10 @@ class AppSettings(models.Model):
         blank=True,
         help_text="DHL API Key"
     )
-    dhl_api_secret = models.CharField(
+    dhl_api_secret = EncryptedCharField(
         max_length=200,
         blank=True,
-        help_text="DHL API Secret"
+        help_text="DHL API Secret — stored encrypted at rest"
     )
     dhl_account_number = models.CharField(
         max_length=50,
@@ -108,10 +108,10 @@ class AppSettings(models.Model):
         blank=True,
         help_text="FedEx API Key"
     )
-    fedex_secret_key = models.CharField(
+    fedex_secret_key = EncryptedCharField(
         max_length=200,
         blank=True,
-        help_text="FedEx Secret Key"
+        help_text="FedEx Secret Key — stored encrypted at rest"
     )
     fedex_account_number = models.CharField(
         max_length=50,
@@ -135,10 +135,10 @@ class AppSettings(models.Model):
         blank=True,
         help_text="Aramex Username"
     )
-    aramex_password = models.CharField(
+    aramex_password = EncryptedCharField(
         max_length=200,
         blank=True,
-        help_text="Aramex Password"
+        help_text="Aramex Password — stored encrypted at rest"
     )
     aramex_account_number = models.CharField(
         max_length=50,
@@ -167,10 +167,10 @@ class AppSettings(models.Model):
         default=False,
         help_text="Enable BlueDart shipping"
     )
-    bluedart_api_token = models.CharField(
+    bluedart_api_token = EncryptedCharField(
         max_length=200,
         blank=True,
-        help_text="BlueDart API Token/License Key"
+        help_text="BlueDart API Token/License Key — stored encrypted at rest"
     )
     bluedart_customer_code = models.CharField(
         max_length=50,
@@ -182,10 +182,10 @@ class AppSettings(models.Model):
         blank=True,
         help_text="BlueDart Login ID"
     )
-    bluedart_license_key = models.CharField(
+    bluedart_license_key = EncryptedCharField(
         max_length=200,
         blank=True,
-        help_text="BlueDart License Key (for SOAP API)"
+        help_text="BlueDart License Key (for SOAP API) — stored encrypted at rest"
     )
     bluedart_area_code = models.CharField(
         max_length=10,

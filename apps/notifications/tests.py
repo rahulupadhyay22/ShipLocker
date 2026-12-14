@@ -1,6 +1,6 @@
 from django.core.cache import cache
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from apps.notifications.models import AppSettings
 
@@ -138,3 +138,48 @@ class AdminSecretsAreWriteOnlyTests(TestCase):
         self.assertEqual(fresh.razorpay_key_secret, 'new-secret')
         self.assertEqual(fresh.whatsapp_api_token, self.secrets['whatsapp_api_token'])
         self.assertIn('razorpay_key_secret', form.changed_data)
+
+
+class EncryptCarrierCredentialsMigrationTests(TransactionTestCase):
+    """0015 must encrypt the existing plaintext carrier credentials in place
+    (not just new writes), keep them readable, and reverse cleanly."""
+
+    FIELDS = ('dhl_api_secret', 'fedex_secret_key', 'aramex_password',
+              'bluedart_api_token', 'bluedart_license_key')
+    BEFORE = [('notifications', '0014_alter_appsettings_razorpay_key_secret_and_more')]
+    AFTER = [('notifications', '0015_encrypt_carrier_credentials')]
+
+    def _raw(self):
+        cols = ', '.join(self.FIELDS)
+        with connection.cursor() as cur:
+            cur.execute(f'SELECT {cols} FROM notifications_appsettings WHERE id = 1')
+            return dict(zip(self.FIELDS, cur.fetchone()))
+
+    def test_existing_plaintext_is_encrypted_and_reverse_restores_it(self):
+        from django.db.migrations.executor import MigrationExecutor
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.BEFORE)
+        old = executor.loader.project_state(self.BEFORE).apps.get_model('notifications', 'AppSettings')
+        plain = {name: f'plain-{name}' for name in self.FIELDS}
+        old.objects.update_or_create(pk=1, defaults=dict(plain, warehouse_address='W'))
+
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(self.AFTER)
+        raw = self._raw()
+        for name in self.FIELDS:
+            with self.subTest(field=name):
+                self.assertNotEqual(raw[name], plain[name])   # ciphertext on disk
+                self.assertTrue(raw[name].startswith('gAAAA'))  # Fernet token
+        fresh = AppSettings.objects.get(pk=1)
+        for name in self.FIELDS:
+            self.assertEqual(getattr(fresh, name), plain[name])  # app still reads it
+
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(self.BEFORE)
+        self.assertEqual(self._raw(), plain)
+
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes('notifications'))
