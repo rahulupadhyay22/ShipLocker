@@ -13,7 +13,7 @@ from django.utils import timezone
 import logging
 
 from indiabox.mixins import ObjectOwnershipRequiredMixin, SecureActionMixin
-from .models import User, Locker, SavedAddress, ConsentRecord
+from .models import User, Locker, SavedAddress, ConsentRecord, ensure_locker
 from .forms import SavedAddressForm
 from .account_deletion import delete_user_account, DeletionBlocked
 from .services import (
@@ -50,6 +50,8 @@ def _record_signup_consent(request, user):
 
 logger = logging.getLogger('security')
 
+
+_DEACTIVATED_MESSAGE = 'This account has been deactivated. Please contact support.'
 
 class LoginView(View):
     """Handle email OTP login."""
@@ -187,9 +189,12 @@ class GoogleCallbackView(View):
                     email=email,
                     defaults={'supabase_id': result.user.id}
                 )
+                ensure_locker(user)
                 if created:
-                    Locker.objects.create(user=user)
                     _record_signup_consent(request, user)
+            if not user.is_active:
+                messages.error(request, _DEACTIVATED_MESSAGE)
+                return redirect('accounts:login')
             if not user.supabase_id:
                 user.supabase_id = result.user.id
                 user.save()
@@ -256,9 +261,18 @@ class VerifyOTPView(View):
                     email=email,
                     defaults={'supabase_id': result.user.id if result.user else None}
                 )
+                ensure_locker(user)
                 if created:
-                    Locker.objects.create(user=user)
                     _record_signup_consent(request, user)
+
+            if not user.is_active:
+                # The code was right, so clear the throttle -- but don't log in
+                # (the auth backend would reject the session on the next request).
+                otp_throttle.clear_after_login(email)
+                request.session.pop('pending_email', None)
+                request.session.pop('otp_session_token', None)
+                messages.error(request, _DEACTIVATED_MESSAGE)
+                return redirect('accounts:login')
 
             # Update supabase_id if not set
             if not user.supabase_id and result.user:
@@ -320,10 +334,7 @@ class DashboardView(LoginRequiredMixin, TemplateView):
         user = self.request.user
         
         # Get user's locker
-        try:
-            locker = user.locker
-        except Locker.DoesNotExist:
-            locker = Locker.objects.create(user=user)
+        locker = ensure_locker(user)
         
         # Get announcements
         from apps.content.services import get_active_announcements

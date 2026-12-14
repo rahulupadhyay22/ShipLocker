@@ -117,12 +117,18 @@ ANNOUNCEMENTS_CACHE_TTL = 15 * 60
 def get_active_announcements():
     """Cached list of active announcements, newest first, capped at 5 (same
     shape the dashboard has always queried)."""
+    from django.db.models import Q
+    from django.utils import timezone
+    now = timezone.now()
     data = cache.get(ANNOUNCEMENTS_CACHE_KEY)
     if data is None:
         from .models import Announcement
-        data = list(Announcement.objects.filter(is_active=True).order_by('-created_at')[:5])
+        data = list(Announcement.objects.filter(is_active=True)
+                    .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+                    .order_by('-created_at')[:5])
         cache.set(ANNOUNCEMENTS_CACHE_KEY, data, ANNOUNCEMENTS_CACHE_TTL)
-    return data
+    # Re-check: one can expire while the list sits in the cache (15 min).
+    return [a for a in data if a.expires_at is None or a.expires_at > now]
 
 
 def invalidate_announcements_cache(**kwargs):

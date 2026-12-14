@@ -111,11 +111,14 @@ class LockerCacheMiddleware:
     def __call__(self, request):
         user = request.user
         if user.is_authenticated:
-            from apps.accounts.models import Locker
+            from apps.accounts.models import Locker, ensure_locker
             try:
                 user.locker = Locker.objects.select_related('user').get(user=user)
             except Locker.DoesNotExist:
-                pass
+                # e.g. a user created in the admin: customer pages would 500
+                # on request.user.locker. The admin itself doesn't need one.
+                if not request.path.startswith(ADMIN_PATH_PREFIX):
+                    user.locker = ensure_locker(user)
         return self.get_response(request)
 
 
