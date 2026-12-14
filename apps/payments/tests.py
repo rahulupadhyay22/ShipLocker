@@ -1365,3 +1365,49 @@ class StorageChargeDoublePaymentTests(TestCase):
         self.assertEqual(shipment.payment_status, 'paid')       # shipping was genuinely paid
         self.assertIn('REFUND REQUIRED', payment.failure_reason)
         self.assertIn('500.00', payment.failure_reason)
+
+
+class StorageOnlyPaymentOnPaidShipmentTests(TestCase):
+    """Money #2: a later storage-only payment on an already-paid shipment must
+    not re-record the shipment's shipping/consolidation premium savings, nor
+    overwrite its paid_at."""
+
+    def test_savings_and_paid_at_recorded_once(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        user = User.objects.create(email='savings-dup@example.com', is_active=True)
+        locker = Locker.objects.create(user=user, plan_type='paid')
+        shipment = Shipment.objects.create(
+            user=user, shipment_type='international', status='pending_payment',
+            recipient_name='Jane', address_line1='1 St', city='X', state='Y',
+            postal_code='1', country='United States', shipping_cost=Decimal('800.00'),
+            shipping_cost_standard=Decimal('1000.00'), consolidation_fee_standard=Decimal('200.00'),
+        )
+        first = Payment.objects.create(
+            user=user, shipment=shipment, amount=Decimal('800.00'), payment_method='razorpay',
+            status='captured', razorpay_order_id='order_sv_1',
+            notes=json.dumps({'shipping_due': '800.00', 'consolidation_due': '0.00',
+                              'addons_due': '0.00', 'storage_due': '0.00', 'batch_charge_ids': []}),
+        )
+        apply_payment_captured_side_effects(first)
+        locker.refresh_from_db()
+        shipment.refresh_from_db()
+        savings_after_first = locker.premium_savings_amount
+        paid_at_after_first = shipment.paid_at
+        self.assertGreater(savings_after_first, 0)
+
+        # Later: storage-only order on the same, already-paid shipment.
+        charge = _make_batch_charge(locker, amount=Decimal('50.00'), amount_standard=None)
+        second = Payment.objects.create(
+            user=user, shipment=shipment, amount=Decimal('50.00'), payment_method='razorpay',
+            status='captured', razorpay_order_id='order_sv_2',
+            notes=json.dumps({'shipping_due': '0.00', 'consolidation_due': '0.00', 'addons_due': '0.00',
+                              'storage_due': '50.00', 'batch_charge_ids': [str(charge.pk)]}),
+        )
+        self.assertTrue(apply_payment_captured_side_effects(second))
+
+        locker.refresh_from_db()
+        shipment.refresh_from_db()
+        charge.refresh_from_db()
+        self.assertEqual(charge.status, 'paid')                     # storage still settled
+        self.assertEqual(locker.premium_savings_amount, savings_after_first)
+        self.assertEqual(shipment.paid_at, paid_at_after_first)

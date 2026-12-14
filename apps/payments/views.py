@@ -240,12 +240,17 @@ def apply_payment_captured_side_effects(payment):
         payment.personal_shop_request = ps_request
 
     _mark_batch_charges_paid(payment)
+    # Only the payment that actually flips the shipment to paid finalizes it.
+    # A later storage-only payment on an already-paid shipment just settles
+    # its storage above -- re-running this would re-record the shipping/
+    # consolidation premium savings and overwrite paid_at.
     if payment.shipment:
-        payment.shipment.payment_status = 'paid'
-        payment.shipment.paid_at = payment.paid_at or timezone.now()
-        payment.shipment.advance_after_payment()
-        payment.shipment.save()
-        _record_shipment_premium_savings(payment.shipment)
+        if payment.shipment.payment_status != 'paid':
+            payment.shipment.payment_status = 'paid'
+            payment.shipment.paid_at = payment.paid_at or timezone.now()
+            payment.shipment.advance_after_payment()
+            payment.shipment.save()
+            _record_shipment_premium_savings(payment.shipment)
     elif payment.personal_shop_request:
         payment.personal_shop_request.mark_paid()
     elif payment.payment_type == 'storage_batch':
