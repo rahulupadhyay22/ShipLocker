@@ -1486,3 +1486,39 @@ class PaymentAdminAuditTests(TestCase):
 
         f = RefundRequiredFilter(self.request, {'refund_required': ['yes']}, Payment, self.pa)
         self.assertEqual(list(f.queryset(self.request, Payment.objects.all())), [no_id])
+
+
+class SequenceNumberSafetyTests(TestCase):
+    """Money #4: invoice / payment numbers must never collide."""
+
+    def setUp(self):
+        self.user = User.objects.create(email='seq@example.com', is_active=True)
+        self.date = timezone.make_aware(datetime(2026, 6, 1))
+
+    def _invoice(self, number):
+        return Invoice.objects.create(
+            shipment=_make_shipment(self.user), invoice_number=number, invoice_date=self.date,
+            customer_name='A', billing_address='addr', amount_paid=Decimal('1.00'),
+            taxable_amount=Decimal('1.00'), total_amount=Decimal('1.00'),
+        )
+
+    def test_numbering_continues_past_9999(self):
+        # String sort puts '.../10000' before '.../9999', so the old code
+        # re-issued 10000 forever after the 10,000th invoice of a year.
+        self._invoice('INV/2026-27/9999')
+        self.assertEqual(generate_invoice_number(self.date), 'INV/2026-27/10000')
+        self._invoice('INV/2026-27/10000')
+        self.assertEqual(generate_invoice_number(self.date), 'INV/2026-27/10001')
+
+    def test_invoice_number_generation_takes_the_sequence_lock(self):
+        with patch('apps.payments.services._lock_sequence') as lock:
+            generate_invoice_number(self.date)
+            generate_personal_shop_invoice_number(self.date)
+        locked = [c.args[0] for c in lock.call_args_list]
+        self.assertIn('INV/2026-27/', locked)
+        self.assertIn('TA-INV/2026-27/', locked)
+
+    def test_payment_display_id_takes_a_per_user_lock(self):
+        with patch('apps.payments.services._lock_sequence') as lock:
+            Payment.objects.create(user=self.user, amount=Decimal('1.00'))
+        self.assertTrue(any(str(self.user.pk) in c.args[0] for c in lock.call_args_list))

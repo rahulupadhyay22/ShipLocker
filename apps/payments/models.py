@@ -14,10 +14,12 @@ def generate_payment_id(user):
     except Exception:
         locker_id = f"U{str(user.id)[:6].upper()}"
 
+    from .services import _lock_sequence
+
     with transaction.atomic():
+        _lock_sequence(f'payment-id:{user.pk}')  # held until Payment.save's transaction ends
         last = (
             Payment.objects
-            .select_for_update()
             .filter(user=user)
             .order_by('-created_at')
             .first()
@@ -141,7 +143,12 @@ class Payment(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.display_id:
-            self.display_id = generate_payment_id(self.user)
+            # Allocate the ID and insert the row in one transaction, so the
+            # per-user sequence lock covers both.
+            with transaction.atomic():
+                self.display_id = generate_payment_id(self.user)
+                super().save(*args, **kwargs)
+            return
         super().save(*args, **kwargs)
 
     def __str__(self):
