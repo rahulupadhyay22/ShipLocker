@@ -203,143 +203,66 @@ def upload_personal_shop_invoice(file: UploadedFile, locker_id: str, request_dis
 
 # =============================================================================
 # SIGNED URL FUNCTIONS - Generate temporary URLs for private file access
-# 
-# Expiration times:
-# - Parcel images/invoices: 7 days (604800 seconds) - for shipping duration
-# - KYC documents: 24 hours (86400 seconds) - more sensitive
-# - Shipment docs: 7 days (604800 seconds) - for shipping duration
+#
+# A signed URL is a bearer link: anyone holding it can open the file with no
+# login until it expires, and it can't be revoked. Links leak (screenshots,
+# browser history, proxy logs, "copy image address"), so keep them short.
+# They are only ever rendered into pages (never emailed/WhatsApp'd), and
+# pages mint fresh ones on every load, so short lifetimes are invisible to
+# users.
+#
+# - KYC documents (Aadhaar/passport): 10 minutes, never cached/reused.
+# - Parcel images, invoices, shipment docs: 1 hour, reused for at most half
+#   that, so a link handed to a page always has >= 30 minutes left.
 # =============================================================================
 
-# Time constants
-SEVEN_DAYS = 604800      # 7 days in seconds
-TWENTY_FOUR_HOURS = 86400  # 24 hours in seconds
+KYC_URL_TTL = 10 * 60
+FILE_URL_TTL = 60 * 60
+# Bumped from 'signed_url:' when lifetimes were shortened, so links cached
+# with the old 7-day/24-hour expiry are never served again.
+_CACHE_PREFIX = 'signed_url:v2'
 
 
-def get_signed_url(bucket_name: str, file_path: str, expires_in: int = 3600) -> str:
-    """Get temporary signed URL for any private bucket file.
-    
-    Generic function for all buckets. Results are cached to avoid
-    repeated Supabase API calls. Cache TTL = expires_in minus 1 hour buffer.
-    
-    Args:
-        bucket_name: Name of the Supabase storage bucket
-        file_path: Path to file in the bucket
-        expires_in: URL expiry in seconds (default 1 hour)
-    
-    Returns:
-        Signed URL string or empty string on error
-    """
+def _signed_url(bucket_name: str, file_path: str, expires_in: int, reuse: bool = True) -> str:
+    """Signed URL for a private bucket file, or '' on error. When reused,
+    it's reused for at most half its lifetime."""
     if not file_path:
         return ''
-    cache_key = f'signed_url:{bucket_name}:{file_path}'
-    url = cache.get(cache_key)
-    if url:
-        return url
-    try:
-        storage = SupabaseStorage()
-        result = storage.get_signed_url(bucket_name, file_path, expires_in)
-        url = result.get('signedURL', '') if isinstance(result, dict) else str(result)
+    cache_key = f'{_CACHE_PREFIX}:{bucket_name}:{expires_in}:{file_path}'
+    if reuse:
+        url = cache.get(cache_key)
         if url:
-            cache_ttl = max(expires_in - 3600, 3600)  # At least 1 hour, minus 1 hour buffer
-            cache.set(cache_key, url, cache_ttl)
+            return url
+    try:
+        result = SupabaseStorage().get_signed_url(bucket_name, file_path, expires_in)
+        url = result.get('signedURL', '') if isinstance(result, dict) else str(result)
+        if url and reuse:
+            cache.set(cache_key, url, expires_in // 2)
         return url
     except Exception as e:
         logger.warning(f'Signed URL generation failed for {bucket_name}/{file_path}: {e}')
         return ''
 
 
-def get_signed_invoice_url(file_path: str, expires_in: int = SEVEN_DAYS) -> str:
-    """Get temporary signed URL for private invoice.
-    
-    Default expiry: 7 days (for shipping duration).
-    Results are cached with a 1-hour safety buffer before expiry.
-    """
-    if not file_path:
-        return ''
-    cache_key = f'signed_url:invoices:{file_path}'
-    url = cache.get(cache_key)
-    if url:
-        return url
-    try:
-        storage = SupabaseStorage()
-        result = storage.get_signed_url('invoices', file_path, expires_in)
-        url = result.get('signedURL', '') if isinstance(result, dict) else str(result)
-        if url:
-            cache.set(cache_key, url, max(expires_in - 3600, 3600))
-        return url
-    except Exception as e:
-        logger.warning(f'Signed invoice URL failed for {file_path}: {e}')
-        return ''
+def get_signed_url(bucket_name: str, file_path: str, expires_in: int = FILE_URL_TTL) -> str:
+    """Signed URL for any private bucket file (default 1 hour)."""
+    return _signed_url(bucket_name, file_path, expires_in)
 
 
-def get_signed_parcel_image_url(file_path: str, expires_in: int = SEVEN_DAYS) -> str:
-    """Get temporary signed URL for private parcel image.
-    
-    Default expiry: 7 days (for shipping duration).
-    Results are cached with a 1-hour safety buffer before expiry.
-    """
-    if not file_path:
-        return ''
-    cache_key = f'signed_url:parcel-images:{file_path}'
-    url = cache.get(cache_key)
-    if url:
-        return url
-    try:
-        storage = SupabaseStorage()
-        result = storage.get_signed_url('parcel-images', file_path, expires_in)
-        url = result.get('signedURL', '') if isinstance(result, dict) else str(result)
-        if url:
-            cache.set(cache_key, url, max(expires_in - 3600, 3600))
-        return url
-    except Exception as e:
-        logger.warning(f'Signed parcel image URL failed for {file_path}: {e}')
-        return ''
+def get_signed_invoice_url(file_path: str, expires_in: int = FILE_URL_TTL) -> str:
+    return _signed_url('invoices', file_path, expires_in)
 
 
-def get_signed_kyc_url(file_path: str, expires_in: int = TWENTY_FOUR_HOURS) -> str:
-    """Get temporary signed URL for private KYC document.
-    
-    Default expiry: 24 hours (sensitive documents).
-    Results are cached with a 1-hour safety buffer before expiry.
-    """
-    if not file_path:
-        return ''
-    cache_key = f'signed_url:kyc-documents:{file_path}'
-    url = cache.get(cache_key)
-    if url:
-        return url
-    try:
-        storage = SupabaseStorage()
-        result = storage.get_signed_url('kyc-documents', file_path, expires_in)
-        url = result.get('signedURL', '') if isinstance(result, dict) else str(result)
-        if url:
-            cache.set(cache_key, url, max(expires_in - 3600, 3600))
-        return url
-    except Exception as e:
-        logger.warning(f'Signed KYC URL failed for {file_path}: {e}')
-        return ''
+def get_signed_parcel_image_url(file_path: str, expires_in: int = FILE_URL_TTL) -> str:
+    return _signed_url('parcel-images', file_path, expires_in)
 
 
-def get_signed_shipment_doc_url(file_path: str, expires_in: int = SEVEN_DAYS) -> str:
-    """Get temporary signed URL for private shipment document.
-    
-    Default expiry: 7 days (for shipping duration).
-    Results are cached with a 1-hour safety buffer before expiry.
-    """
-    if not file_path:
-        return ''
-    cache_key = f'signed_url:invoices:{file_path}'
-    url = cache.get(cache_key)
-    if url:
-        return url
-    try:
-        storage = SupabaseStorage()
-        result = storage.get_signed_url('invoices', file_path, expires_in)
-        url = result.get('signedURL', '') if isinstance(result, dict) else str(result)
-        if url:
-            cache.set(cache_key, url, max(expires_in - 3600, 3600))
-        return url
-    except Exception as e:
-        logger.warning(f'Signed shipment doc URL failed for {file_path}: {e}')
-        return ''
+def get_signed_kyc_url(file_path: str, expires_in: int = KYC_URL_TTL) -> str:
+    """ID documents: short-lived and minted fresh on every call (never
+    cached), so no two page views share a link."""
+    return _signed_url('kyc-documents', file_path, expires_in, reuse=False)
+
+
+def get_signed_shipment_doc_url(file_path: str, expires_in: int = FILE_URL_TTL) -> str:
+    return _signed_url('invoices', file_path, expires_in)
 
