@@ -35,7 +35,28 @@ class DeletionBlocked(Exception):
     """Raised when a precondition stops account deletion from proceeding."""
 
 
+# A parcel in any other status is still physically in (or on its way back
+# out of) the warehouse; deleting its row would lose the record of goods we
+# are holding.
+PARCEL_DONE_STATUSES = ('shipped', 'returned', 'discarded')
+# Draft shipments hold nothing physical (their parcels are still 'approved'
+# and caught above); every other non-final shipment is in progress.
+SHIPMENT_DONE_STATUSES = ('draft', 'delivered', 'returned', 'cancelled')
+
+
 def _check_preconditions(locker):
+    from apps.shipments.models import Shipment
+
+    if Parcel.objects.filter(locker=locker).exclude(status__in=PARCEL_DONE_STATUSES).exists():
+        raise DeletionBlocked(
+            'You still have parcels in your locker. Please ship, return or discard them '
+            'before deleting your account.'
+        )
+    if Shipment.objects.filter(user=locker.user).exclude(status__in=SHIPMENT_DONE_STATUSES).exists():
+        raise DeletionBlocked(
+            'You have a shipment in progress. You can delete your account once it has been '
+            'delivered, returned or cancelled.'
+        )
     if BatchCharge.objects.filter(batch__locker=locker, status='pending').exists():
         raise DeletionBlocked(
             'This account has an unpaid storage charge. Please settle it before requesting deletion.'
@@ -65,6 +86,8 @@ def delete_user_account(user):
 
     parcels_deleted = 0
     if locker is not None:
+        # Only returned/discarded parcels reach here (anything still in the
+        # warehouse blocked deletion above); shipped ones stay with their shipment.
         never_shipped = Parcel.objects.filter(locker=locker).exclude(shipment_items__isnull=False)
         parcels_deleted = never_shipped.count()
         never_shipped.delete()  # cascades ParcelImage/ReturnRequest/DiscardRequest

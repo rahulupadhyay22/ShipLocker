@@ -37,11 +37,11 @@ class DeleteUserAccountTests(TestCase):
 
     def test_never_shipped_parcel_is_deleted_but_shipped_parcel_is_retained(self):
         user, locker = _make_user_with_locker()
-        never_shipped = Parcel.objects.create(locker=locker, item_name='never shipped')
-        shipped = Parcel.objects.create(locker=locker, item_name='shipped')
+        never_shipped = Parcel.objects.create(locker=locker, item_name='never shipped', status='returned')
+        shipped = Parcel.objects.create(locker=locker, item_name='shipped', status='shipped')
         shipment = Shipment.objects.create(
             user=user, shipment_type='international', recipient_name='R', recipient_phone='1',
-            address_line1='a', city='c', state='s', postal_code='1',
+            address_line1='a', city='c', state='s', postal_code='1', status='delivered',
         )
         ShipmentItem.objects.create(shipment=shipment, parcel=shipped)
 
@@ -166,3 +166,66 @@ class AccountDataExportViewTests(TestCase):
     def test_requires_login(self):
         response = self.client.get(reverse('accounts:data_export'))
         self.assertNotEqual(response.status_code, 200)
+
+
+class DeletionBlockedByWarehouseGoodsTests(TestCase):
+    """Parcels still physically held, and shipments still in progress, must
+    block deletion (and nothing may be changed when they do)."""
+
+    def _shipment(self, user, status):
+        return Shipment.objects.create(
+            user=user, shipment_type='international', recipient_name='R', recipient_phone='1',
+            address_line1='a', city='c', state='s', postal_code='1', status=status,
+        )
+
+    def _assert_blocked(self, user, parcel=None):
+        with self.assertRaises(DeletionBlocked):
+            delete_user_account(user)
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
+        self.assertEqual(user.email, 'deleteme@example.com')
+        if parcel is not None:
+            self.assertTrue(Parcel.objects.filter(pk=parcel.pk).exists())
+
+    def test_each_in_warehouse_parcel_status_blocks(self):
+        for i, status in enumerate(['pending', 'action_required', 'approved', 'return_requested',
+                                    'return_approved', 'discard_requested']):
+            with self.subTest(status=status):
+                user, locker = _make_user_with_locker(email='deleteme@example.com')
+                parcel = Parcel.objects.create(locker=locker, item_name='held', status=status)
+                self._assert_blocked(user, parcel)
+                User.objects.filter(pk=user.pk).delete()
+
+    def test_finished_parcels_do_not_block(self):
+        user, locker = _make_user_with_locker()
+        for status in ('returned', 'discarded'):
+            Parcel.objects.create(locker=locker, item_name=status, status=status)
+        delete_user_account(user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_shipment_in_progress_blocks(self):
+        for status in ['declaration_pending', 'pending_payment', 'packing', 'dispatched',
+                       'in_transit', 'customs', 'out_for_delivery']:
+            with self.subTest(status=status):
+                user, locker = _make_user_with_locker(email='deleteme@example.com')
+                self._shipment(user, status)
+                self._assert_blocked(user)
+                User.objects.filter(pk=user.pk).delete()
+
+    def test_finished_or_draft_shipments_do_not_block(self):
+        user, locker = _make_user_with_locker()
+        for status in ('draft', 'delivered', 'returned', 'cancelled'):
+            self._shipment(user, status)
+        delete_user_account(user)
+        user.refresh_from_db()
+        self.assertFalse(user.is_active)
+
+    def test_view_shows_parcel_message_and_keeps_account(self):
+        user, locker = _make_user_with_locker()
+        Parcel.objects.create(locker=locker, item_name='held', status='approved')
+        self.client.force_login(user)
+        response = self.client.post(reverse('accounts:delete_account'), {'confirm': 'DELETE'})
+        self.assertContains(response, 'You still have parcels in your locker')
+        user.refresh_from_db()
+        self.assertTrue(user.is_active)
