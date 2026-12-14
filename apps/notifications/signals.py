@@ -5,6 +5,7 @@ Automatically sends WhatsApp messages when key events occur.
 """
 import logging
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
 from django.conf import settings
@@ -19,10 +20,17 @@ def get_whatsapp_service():
 
 
 def send_notification(user, template_name, components):
+    """Send a WhatsApp notification once the current transaction commits.
+
+    Signals fire inside the caller's transaction: sending there would hold its
+    row locks for the whole HTTP call (up to 5s) and could announce a change
+    that then rolls back. Outside a transaction on_commit runs immediately.
     """
-    Helper function to send WhatsApp notification.
-    Returns True if sent, False otherwise.
-    """
+    transaction.on_commit(lambda: _send_now(user, template_name, components))
+
+
+def _send_now(user, template_name, components):
+    """Send now. Returns True if sent, False otherwise (never raises)."""
     try:
         whatsapp_number = user.whatsapp_number
         

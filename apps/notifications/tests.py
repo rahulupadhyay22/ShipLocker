@@ -183,3 +183,48 @@ class EncryptCarrierCredentialsMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
         executor.migrate(executor.loader.graph.leaf_nodes('notifications'))
+
+
+class WhatsAppWaitsForCommitTests(TestCase):
+    """Signals fire mid-transaction; the WhatsApp HTTP call must wait for the
+    commit (no row locks held during it) and never fire for a rollback."""
+
+    def setUp(self):
+        from unittest.mock import MagicMock, patch
+        from apps.accounts.models import Locker, User
+        self.user = User.objects.create(email='wa@example.com', full_name='Wa User',
+                                        whatsapp_number='+919999999999')
+        self.locker = Locker.objects.create(user=self.user)
+        self.service = MagicMock(api_token='token')
+        self.service.send_template_message.return_value = True
+        patcher = patch('apps.notifications.signals.get_whatsapp_service', return_value=self.service)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _new_parcel(self):
+        from apps.locker.models import Parcel
+        return Parcel.objects.create(locker=self.locker, item_name='Kurta')
+
+    def test_sent_only_after_commit(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self._new_parcel()
+            self.service.send_template_message.assert_not_called()  # still inside the transaction
+        self.service.send_template_message.assert_called_once()
+        self.assertEqual(self.service.send_template_message.call_args.kwargs['template_name'], 'parcel_added')
+
+    def test_not_sent_when_the_transaction_rolls_back(self):
+        from django.db import transaction
+        with self.captureOnCommitCallbacks(execute=True):
+            try:
+                with transaction.atomic():
+                    self._new_parcel()
+                    raise RuntimeError('later step failed')
+            except RuntimeError:
+                pass
+        self.service.send_template_message.assert_not_called()
+
+    def test_send_failure_does_not_break_the_commit(self):
+        self.service.send_template_message.side_effect = ConnectionError('WhatsApp down')
+        with self.captureOnCommitCallbacks(execute=True):
+            parcel = self._new_parcel()
+        parcel.refresh_from_db()  # saved fine; error only logged
