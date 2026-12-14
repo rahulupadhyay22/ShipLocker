@@ -423,3 +423,19 @@ class ProductionRequiresRedisTests(SimpleTestCase):
         result = self._load_settings(REDIS_URL='redis://localhost:6379/0')
         self.assertEqual(result.returncode, 0, result.stderr[-500:])
         self.assertIn('RedisCache', result.stdout)
+
+
+class SecurityHeadersCspTests(TestCase):
+    """Cheap CSP hardening: no plugins, no <base> hijack, on every page."""
+
+    def test_object_src_and_base_uri_locked_down(self):
+        from indiabox.middleware import SecurityHeadersMiddleware
+        from django.http import HttpResponse
+        mw = SecurityHeadersMiddleware(lambda r: HttpResponse('ok'))
+        for path in ('/', '/manage-rb-panel/'):
+            with self.subTest(path=path):
+                csp = mw(RequestFactory().get(path))['Content-Security-Policy']
+                self.assertIn("object-src 'none'", csp)
+                self.assertIn("base-uri 'self'", csp)
+                self.assertNotIn('form-action', csp)  # would block the Google login redirect
+                self.assertTrue(csp.rstrip().endswith(';'))
