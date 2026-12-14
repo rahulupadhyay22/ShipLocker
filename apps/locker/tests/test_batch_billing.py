@@ -558,3 +558,53 @@ class TransactionAtomicRollbackScopeTests(TestCase):
         quota = UserQuota.objects.get(user=locker.user)
         self.assertEqual(quota.passes_remaining, 3)  # unchanged — the decrement rolled back
         self.assertEqual(quota.passes_used, 0)
+
+
+class BatchCounterRaceTests(TestCase):
+    """H9: concurrent parcel events on one locker must not lose counter
+    updates. Each test hands the service a STALE in-memory batch -- exactly
+    what a concurrent request holds after another request changed the row."""
+
+    def setUp(self):
+        self.today = date(2026, 1, 1)
+        self.locker = _make_locker('race@example.com', 'paid')
+        self.batch = bb.create_batch(self.locker, self.today)  # count = 1
+
+    def _db(self):
+        return Batch.objects.get(pk=self.batch.pk)
+
+    def test_add_with_stale_copy_does_not_lose_concurrent_add(self):
+        stale = self._db()                                   # sees 1
+        Batch.objects.filter(pk=self.batch.pk).update(current_parcel_count=2)  # other request
+        bb.add_parcel_to_batch(stale, self.today)
+        self.assertEqual(self._db().current_parcel_count, 3)
+
+    def test_remove_with_stale_copy_does_not_close_batch_that_still_has_parcels(self):
+        stale = self._db()                                   # sees 1
+        Batch.objects.filter(pk=self.batch.pk).update(current_parcel_count=2)  # parcel arrived meanwhile
+        bb.remove_parcel_from_batch(stale, self.today)
+        fresh = self._db()
+        self.assertEqual(fresh.current_parcel_count, 1)
+        self.assertNotEqual(fresh.batch_status, 'closed')    # billing must continue
+
+    def test_remove_with_stale_copy_does_not_lose_concurrent_add(self):
+        Batch.objects.filter(pk=self.batch.pk).update(current_parcel_count=2)
+        stale = self._db()                                   # sees 2
+        Batch.objects.filter(pk=self.batch.pk).update(current_parcel_count=3)
+        bb.remove_parcel_from_batch(stale, self.today)
+        self.assertEqual(self._db().current_parcel_count, 2)
+
+    def test_parcel_arriving_as_batch_closes_opens_a_new_batch(self):
+        from apps.locker import signals
+        stale_open = self._db()
+        bb.remove_parcel_from_batch(self._db(), self.today)  # last parcel left -> closed
+        self.assertEqual(self._db().batch_status, 'closed')
+
+        parcel = Parcel(locker=self.locker)
+        with patch.object(bb, 'get_open_batch', side_effect=[stale_open, None]):
+            signals._handle_parcel_entered_warehouse(parcel, self.today)
+
+        closed = self._db()
+        self.assertEqual(closed.current_parcel_count, 0)     # closed batch untouched
+        new = Batch.objects.get(locker=self.locker, batch_status__in=bb.OPEN_BATCH_STATUSES)
+        self.assertEqual(new.current_parcel_count, 1)
