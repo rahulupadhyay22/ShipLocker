@@ -865,7 +865,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{ csp_nonce }}">
     const ZONES_DATA = JSON.parse('{{ zones_json|escapejs }}');
     const countrySelect = document.getElementById('country');
 

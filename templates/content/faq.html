@@ -1,4 +1,5 @@
 {% extends 'public_base.html' %}
+{% load static %}
 
 {% block title %}FAQ - CamelTrunk{% endblock %}
 
@@ -172,13 +173,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
-    document.querySelectorAll('.faq-question').forEach(button => {
-        button.addEventListener('click', () => {
-            const answer = button.nextElementSibling;
-            button.classList.toggle('active');
-            answer.classList.toggle('active');
-        });
-    });
-</script>
+<script src="{% static 'js/faq.js' %}"></script>
 {% endblock %}

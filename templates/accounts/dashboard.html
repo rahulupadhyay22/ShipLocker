@@ -21,7 +21,7 @@
         <p class="db-welcome-sub">Here's what's happening with your Trunk today.</p>
     </div>
     {% if announcements %}
-    <button id="toggle-announcements" onclick="toggleAnnouncements()" class="btn btn-secondary btn-sm">
+    <button id="toggle-announcements" data-call="toggleAnnouncements" class="btn btn-secondary btn-sm">
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.4-1.4A2 2 0 0118 14.2V11a6 6 0 10-12 0v3.2c0 .5-.2 1-.6 1.4L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"/></svg>
         Hide Announcements
     </button>
@@ -57,7 +57,7 @@
         {% else %}card-blue{% endif %}">
 
         {% if announcement.is_dismissible %}
-        <button class="close-btn" onclick="this.parentElement.style.display='none'">&times;</button>
+        <button class="close-btn" data-dismiss>&times;</button>
         {% endif %}
 
         <div class="announcement-header">
@@ -291,7 +291,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{ csp_nonce }}">
     function toggleAnnouncements() {
         const grid = document.getElementById('announcement-grid');
         const btn = document.getElementById('toggle-announcements');

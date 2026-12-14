@@ -217,7 +217,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{ csp_nonce }}">
     document.querySelectorAll('.shipments-notice-toggle').forEach(function (btn) {
         btn.addEventListener('click', function () {
             var target = document.getElementById(btn.dataset.target);
@@ -367,7 +367,7 @@
 {% endif %}
 
 {% if shipments %}
-<script>
+<script nonce="{{ csp_nonce }}">
     (function () {
         var grid = document.getElementById('shipments-grid');
         if (!grid) return;
@@ -481,7 +481,7 @@
 </script>
 
 <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-<script>
+<script nonce="{{ csp_nonce }}">
     const listCsrfToken = '{{ csrf_token }}';
 
     async function parseListJsonOrThrow(response) {

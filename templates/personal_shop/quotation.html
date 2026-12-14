@@ -149,7 +149,7 @@
 {% endif %}
 {% if quotation.status == 'pending' %}
 <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-<script>
+<script nonce="{{ csp_nonce }}">
     const csrfToken = '{{ csrf_token }}';
 
     async function parseJsonOrThrow(response) {

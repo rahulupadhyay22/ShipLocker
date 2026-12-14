@@ -39,3 +39,10 @@ def nav_counts(request):
             cache.set(cache_key, incoming_parcels_count, 30)
 
     return {'incoming_parcels_count': incoming_parcels_count}
+
+
+def csp_nonce(request):
+    """Per-request nonce for inline <script nonce="{{ csp_nonce }}"> blocks
+    (set by SecurityHeadersMiddleware). Empty where no request object is
+    available (e.g. the 500 page), so those pages must not rely on inline JS."""
+    return {'csp_nonce': getattr(request, 'csp_nonce', '')}

@@ -4,7 +4,7 @@
          profile Upgrade/Renew buttons), matched by class instead of id.
      (b) no dedicated confirmation page — reload the current page on success. -->
 <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-<script>
+<script nonce="{{ csp_nonce }}">
     (function () {
         const csrfToken = '{{ csrf_token }}';
 

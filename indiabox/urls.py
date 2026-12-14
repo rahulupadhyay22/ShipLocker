@@ -7,6 +7,8 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.cache import cache_page
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 from two_factor.views import QRGeneratorView
 
 logger = logging.getLogger(__name__)
@@ -32,6 +34,28 @@ tf_urls = (
     ],
     'two_factor',
 )
+
+
+@csrf_exempt
+@require_POST
+def csp_report(request):
+    """Browsers POST CSP violation reports here (report-uri). Logged to the
+    'security' logger: read these on staging before setting CSP_ENFORCE."""
+    import json
+    import logging
+    try:
+        body = json.loads(request.body[:20000] or b'{}')
+        report = body.get('csp-report', body) if isinstance(body, dict) else {}
+    except ValueError:
+        report = {}
+    if isinstance(report, dict) and report:
+        logging.getLogger('security').warning(
+            'CSP violation: directive=%s blocked=%s page=%s source=%s line=%s',
+            str(report.get('violated-directive') or report.get('effective-directive'))[:100],
+            str(report.get('blocked-uri'))[:200], str(report.get('document-uri'))[:200],
+            str(report.get('source-file'))[:200], report.get('line-number'),
+        )
+    return HttpResponse(status=204)
 
 
 def health_check(request):
@@ -68,6 +92,7 @@ def robots_txt(request):
 
 urlpatterns = [
     path('health/', health_check, name='health_check'),
+    path('csp-report/', csp_report, name='csp_report'),
     path('robots.txt', robots_txt, name='robots_txt'),
     path('manage-rb-panel/', include(tf_urls)),  # 2FA setup/login for admin staff
     path('manage-rb-panel/', admin.site.urls),  # Obscured admin URL (H2)
