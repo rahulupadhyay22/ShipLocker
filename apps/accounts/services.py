@@ -185,6 +185,11 @@ class SupabaseStorage:
                 expires_in
             )
 
+    def get_signed_urls(self, bucket_name: str, file_paths, expires_in: int = 3600):
+        """Signed URLs for many private files in one request."""
+        with _storage_breaker.call():
+            return self.client.storage.from_(bucket_name).create_signed_urls(list(file_paths), expires_in)
+
     def delete_file(self, bucket_name: str, file_path: str):
         """Delete a file from storage."""
         with _storage_breaker.call():

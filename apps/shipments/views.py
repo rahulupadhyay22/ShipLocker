@@ -230,6 +230,10 @@ class ShipmentDetailView(LoginRequiredMixin, DetailView):
         # order view refreshes and saves it before charging.
         shipment.refresh_shipping_discount(save=False)
 
+        from apps.locker.utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [
+            i.image_path for item in shipment.items.all() for i in item.parcel.images.all()[:1]])
+
         context['warehouse_address'] = AppSettings.get_settings().warehouse_address
         context['service_options'] = _get_service_options(shipment)
         context['service_locked'] = _is_service_locked(shipment)
@@ -338,6 +342,8 @@ class CreateShipmentView(LoginRequiredMixin, View):
         parcels = list(available_parcels)
         for parcel in parcels:
             parcel.billable_weight = parcel.billable_weight_kg or 0
+        from apps.locker.utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [i.image_path for p in parcels for i in p.images.all()[:1]])
 
         pending_charges = _get_pending_batch_charges_for_locker(locker)
         storage_fee_pending = pending_charges.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')

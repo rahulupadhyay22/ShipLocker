@@ -75,51 +75,53 @@ class MyTrunkView(LoginRequiredMixin, View):
         else:
             locker_days_left = 0
 
-        items = []
-        for p in Parcel.objects.filter(locker=locker, status='action_required').prefetch_related('images'):
-            items.append({
-                'parcel': p, 'kind': 'action_required', 'status_label': 'Action Required',
-                'status_class': 'status-action', 'title': p.item_name or 'Unnamed Item',
-                'weight_kg': p.weight_kg, 'display_id': p.display_id, 'date': p.received_at,
-                'image': p.images.first(), 'pk': p.pk, 'days_left': locker_days_left,
-            })
-        for p in Parcel.objects.filter(locker=locker, status='approved').prefetch_related('images'):
-            items.append({
-                'parcel': p, 'kind': 'ready_to_ship', 'status_label': 'Ready to Ship',
-                'status_class': 'status-approved', 'title': p.item_name or 'Unnamed Item',
-                'weight_kg': p.weight_kg, 'display_id': p.display_id, 'date': p.received_at,
-                'image': p.images.first(), 'pk': p.pk, 'days_left': locker_days_left,
-            })
-        return_status_class = {
-            'completed': 'status-delivered', 'rejected': 'status-action',
-        }
-        for r in ReturnRequest.objects.filter(parcel__locker=locker).exclude(status='completed').select_related('parcel').prefetch_related('parcel__images'):
-            items.append({
-                'parcel': r.parcel, 'kind': 'returns', 'status_label': r.get_status_display(),
-                'status_class': return_status_class.get(r.status, 'status-pending'),
-                'title': r.parcel.item_name or r.parcel.tracking_number,
-                'weight_kg': r.parcel.weight_kg, 'display_id': r.parcel.display_id, 'date': r.requested_at,
-                'image': r.parcel.images.first(), 'pk': r.parcel.pk, 'days_left': locker_days_left,
-            })
-        discard_status_class = {'discarded': 'status-delivered'}
-        for d in DiscardRequest.objects.filter(parcel__locker=locker).exclude(status='discarded').select_related('parcel').prefetch_related('parcel__images'):
-            items.append({
-                'parcel': d.parcel, 'kind': 'discards', 'status_label': d.get_status_display(),
-                'status_class': discard_status_class.get(d.status, 'status-action'),
-                'title': d.parcel.item_name or d.parcel.tracking_number,
-                'weight_kg': d.parcel.weight_kg, 'display_id': d.parcel.display_id, 'date': d.requested_at,
-                'image': d.parcel.images.first(), 'pk': d.parcel.pk, 'days_left': locker_days_left,
-            })
-
-        items.sort(key=lambda i: i['date'] or timezone.now(), reverse=True)
-
         active_tab = request.GET.get('tab', 'ready_to_ship')
         if active_tab not in ('action_required', 'ready_to_ship', 'returns', 'discards'):
             active_tab = 'ready_to_ship'
-        items = [i for i in items if i['kind'] == active_tab]
+
+        # Only the tab being shown is loaded (it used to load all four and
+        # throw three away); the tab badges come from _get_locker_tab_counts.
+        items = []
+        if active_tab in ('action_required', 'ready_to_ship'):
+            status = 'action_required' if active_tab == 'action_required' else 'approved'
+            label, css = (('Action Required', 'status-action') if active_tab == 'action_required'
+                          else ('Ready to Ship', 'status-approved'))
+            for p in Parcel.objects.filter(locker=locker, status=status).prefetch_related('images'):
+                items.append({
+                    'parcel': p, 'kind': active_tab, 'status_label': label,
+                    'status_class': css, 'title': p.item_name or 'Unnamed Item',
+                    'weight_kg': p.weight_kg, 'display_id': p.display_id, 'date': p.received_at,
+                    'image': p.images.first(), 'pk': p.pk, 'days_left': locker_days_left,
+                })
+        elif active_tab == 'returns':
+            return_status_class = {
+                'completed': 'status-delivered', 'rejected': 'status-action',
+            }
+            for r in ReturnRequest.objects.filter(parcel__locker=locker).exclude(status='completed').select_related('parcel').prefetch_related('parcel__images'):
+                items.append({
+                    'parcel': r.parcel, 'kind': 'returns', 'status_label': r.get_status_display(),
+                    'status_class': return_status_class.get(r.status, 'status-pending'),
+                    'title': r.parcel.item_name or r.parcel.tracking_number,
+                    'weight_kg': r.parcel.weight_kg, 'display_id': r.parcel.display_id, 'date': r.requested_at,
+                    'image': r.parcel.images.first(), 'pk': r.parcel.pk, 'days_left': locker_days_left,
+                })
+        else:
+            discard_status_class = {'discarded': 'status-delivered'}
+            for d in DiscardRequest.objects.filter(parcel__locker=locker).exclude(status='discarded').select_related('parcel').prefetch_related('parcel__images'):
+                items.append({
+                    'parcel': d.parcel, 'kind': 'discards', 'status_label': d.get_status_display(),
+                    'status_class': discard_status_class.get(d.status, 'status-action'),
+                    'title': d.parcel.item_name or d.parcel.tracking_number,
+                    'weight_kg': d.parcel.weight_kg, 'display_id': d.parcel.display_id, 'date': d.requested_at,
+                    'image': d.parcel.images.first(), 'pk': d.parcel.pk, 'days_left': locker_days_left,
+                })
+
+        items.sort(key=lambda i: i['date'] or timezone.now(), reverse=True)
 
         paginator = Paginator(items, 20)
         page_obj = paginator.get_page(request.GET.get('page'))
+        from .utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [i['image'].image_path for i in page_obj if i['image']])
 
         context = {
             'page_obj': page_obj,
@@ -146,6 +148,8 @@ class ParcelDetailView(LoginRequiredMixin, DetailView):
         context = super().get_context_data(**kwargs)
 
         images = list(self.object.images.all())
+        from .utils import prefetch_signed_urls
+        prefetch_signed_urls('parcel-images', [img.image_path for img in images])
         context['primary_image'] = images[0] if images else None
         context['earliest_image'] = images[-1] if images else None
 
