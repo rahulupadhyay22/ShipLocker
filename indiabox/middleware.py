@@ -26,6 +26,7 @@ class RateLimitMiddleware:
         '/accounts/verify-otp/': 'otp_verify',
         '/accounts/login/google/': 'auth',
         '/shipping-calculator/': 'public',
+        '/csp-report/': 'public',
         '/kyc/upload/': 'authenticated',
         '/shipments/create/': 'authenticated',
         '/locker/parcel/': 'authenticated',
@@ -118,33 +119,76 @@ class LockerCacheMiddleware:
         return self.get_response(request)
 
 
+ADMIN_PATH_PREFIX = '/manage-rb-panel/'
+CSP_REPORT_PATH = '/csp-report/'
+
+# Script hosts the customer site loads from (Razorpay checkout only).
+_SCRIPT_HOSTS = 'https://checkout.razorpay.com https://cdn.razorpay.com'
+
+
+def build_csp(script_src, report=False):
+    directives = [
+        "default-src 'self'",
+        f"script-src {script_src}",
+        # Inline style= attributes are used throughout the templates; style
+        # injection is far lower risk than script injection, so styles keep
+        # 'unsafe-inline' (deliberately, not an oversight).
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+        "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com",
+        "img-src 'self' data: https: blob:",
+        "connect-src 'self' https://*.supabase.co https://api.razorpay.com https://lumberjack.razorpay.com",
+        "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com",
+        "frame-ancestors 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        # No form-action: Google login POSTs here and then redirects to
+        # Supabase/Google, and browsers apply form-action to that redirect.
+    ]
+    if report:
+        directives.append(f'report-uri {CSP_REPORT_PATH}')
+    return '; '.join(directives) + ';'
+
+
 class SecurityHeadersMiddleware:
-    """Add additional security headers to responses."""
-    
+    """CSP + Permissions-Policy.
+
+    Customer pages: script-src allows only same-origin files, Razorpay, and
+    inline <script> blocks carrying this request's nonce
+    (nonce="{{ csp_nonce }}"). Inline on*= handlers are never allowed
+    (templates use data-* hooks, see static/js/csp-actions.js). While
+    settings.CSP_ENFORCE is False the strict policy is sent report-only
+    alongside the old enforcing one, so violations are logged
+    (CSPReportView) without breaking anything; flip it once staging is clean.
+
+    Admin (/manage-rb-panel/, incl. the 2FA pages): Unfold, Django admin and
+    django-two-factor ship their own inline scripts and Alpine.js needs
+    eval, so the admin keeps 'unsafe-inline' 'unsafe-eval' and gets no nonce
+    (a nonce would make browsers ignore 'unsafe-inline').
+    """
+
+    LEGACY_SCRIPT_SRC = (
+        "'self' 'unsafe-inline' https://checkout.razorpay.com https://cdn.razorpay.com "
+        "https://fonts.googleapis.com https://cdnjs.cloudflare.com"
+    )
+
     def __init__(self, get_response):
         self.get_response = get_response
-    
+
     def __call__(self, request):
+        import secrets
+        request.csp_nonce = secrets.token_urlsafe(16)
         response = self.get_response(request)
-        
-        # Content Security Policy
-        csp = (
-            "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' https://checkout.razorpay.com https://cdn.razorpay.com https://fonts.googleapis.com https://cdnjs.cloudflare.com; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com; "
-            "font-src 'self' https://fonts.gstatic.com https://cdnjs.cloudflare.com; "
-            "img-src 'self' data: https: blob:; "
-            "connect-src 'self' https://*.supabase.co https://api.razorpay.com https://lumberjack.razorpay.com; "
-            "frame-src 'self' https://api.razorpay.com https://checkout.razorpay.com; "
-            "frame-ancestors 'self';"
-        )
-        
-        # Append 'unsafe-eval' for the admin panel to allow Alpine.js (used by Django Unfold) to run
-        if request.path.startswith('/manage-rb-panel/'):
-            csp = csp.replace("script-src 'self'", "script-src 'self' 'unsafe-eval'")
-            
-        response['Content-Security-Policy'] = csp
-        
+
+        if request.path.startswith(ADMIN_PATH_PREFIX):
+            response['Content-Security-Policy'] = build_csp(f"{self.LEGACY_SCRIPT_SRC} 'unsafe-eval'")
+        else:
+            strict = build_csp(f"'self' 'nonce-{request.csp_nonce}' {_SCRIPT_HOSTS}", report=True)
+            if getattr(settings, 'CSP_ENFORCE', False):
+                response['Content-Security-Policy'] = strict
+            else:
+                response['Content-Security-Policy'] = build_csp(self.LEGACY_SCRIPT_SRC)
+                response['Content-Security-Policy-Report-Only'] = strict
+
         # Permissions Policy
         response['Permissions-Policy'] = (
             "geolocation=(), microphone=(), camera=()"

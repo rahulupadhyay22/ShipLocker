@@ -87,7 +87,7 @@
                 <span class="sd-info-label">Tracking Number</span>
                 <span class="sd-info-value sd-copy-row">
                     <span class="sd-tracking-mono">{{ shipment.tracking_number }}</span>
-                    <button type="button" class="sd-copy-btn" onclick="navigator.clipboard.writeText('{{ shipment.tracking_number|escapejs }}')" aria-label="Copy tracking number">⧉</button>
+                    <button type="button" class="sd-copy-btn" data-copy="{{ shipment.tracking_number }}" data-copy-quiet aria-label="Copy tracking number">⧉</button>
                 </span>
             </div>
             {% endif %}
@@ -349,7 +349,7 @@
 {% block extra_js %}
 {{ block.super }}
 {% if service_options is not None and not service_locked %}
-<script>
+<script nonce="{{ csp_nonce }}">
     (function () {
         const csrfToken = '{{ csrf_token }}';
         const optionsWrap = document.getElementById('serviceSpeedOptions');
@@ -440,7 +440,7 @@
 {% endif %}
 {% if shipment.payment_status != 'paid' %}
 <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-<script>
+<script nonce="{{ csp_nonce }}">
     const csrfToken = '{{ csrf_token }}';
 
     async function parseJsonOrThrow(response) {

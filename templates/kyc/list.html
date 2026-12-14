@@ -24,11 +24,12 @@
 </div>
 
 {% if documents %}
+<style>.kyc-doc-row:hover { background: var(--surface-50); }</style>
 <div class="card">
     <div class="card-body" style="padding: 0;">
         {% for doc in documents %}
         <div style="padding: 1.5rem; border-bottom: 1px solid var(--surface-100); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; transition: background 0.2s;"
-            onmouseover="this.style.background='var(--surface-50)'" onmouseout="this.style.background='transparent'">
+            class="kyc-doc-row">
             <div style="display: flex; gap: 1rem; align-items: center;">
                 <div
                     style="width: 40px; height: 40px; background: var(--surface-100); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--text-secondary);">

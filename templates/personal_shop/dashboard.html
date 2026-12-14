@@ -161,7 +161,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ csp_nonce }}">
     document.querySelectorAll('.faq-question').forEach(button => {
         button.addEventListener('click', () => {
             const answer = button.nextElementSibling;

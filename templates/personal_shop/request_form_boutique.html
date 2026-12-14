@@ -98,7 +98,7 @@
 
 {% block extra_js %}
 <script src="{% static 'js/ta_dropzone.js' %}"></script>
-<script>
+<script nonce="{{ csp_nonce }}">
 (function () {
     var radios = document.querySelectorAll('input[name="source_mode"]');
     var panels = {

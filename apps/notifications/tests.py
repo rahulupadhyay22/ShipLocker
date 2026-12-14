@@ -1,6 +1,6 @@
 from django.core.cache import cache
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 
 from apps.notifications.models import AppSettings
 
@@ -65,3 +65,121 @@ class GetSettingsCacheTests(TestCase):
         fetched_again = AppSettings.get_settings()  # now a cache hit
 
         self.assertEqual(fetched_again.supabase_service_role_key, 'a-fake-service-role-key')
+
+
+class AdminSecretsAreWriteOnlyTests(TestCase):
+    """App Settings secrets must never reach the browser (they used to be
+    rendered in plain text: Unfold's text widget ignored type=password).
+    Blank keeps the saved secret, a new value replaces it."""
+
+    def setUp(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from apps.accounts.models import User
+        from apps.notifications.admin import AppSettingsAdmin
+        # Listed here, not imported, so the test also catches a secret
+        # being dropped from the admin's list.
+        self.secret_fields = (
+            'whatsapp_api_token', 'dhl_api_secret', 'fedex_secret_key', 'aramex_password',
+            'bluedart_api_token', 'bluedart_license_key', 'razorpay_key_secret',
+            'razorpay_webhook_secret', 'supabase_service_role_key',
+        )
+        self.obj, _ = AppSettings.objects.get_or_create(pk=1)
+        self.obj.warehouse_address = 'Test warehouse'
+        self.secrets = {name: f'SECRET-{i}-do-not-leak' for i, name in enumerate(self.secret_fields)}
+        for name, value in self.secrets.items():
+            setattr(self.obj, name, value)
+        self.obj.save()
+        self.admin_user = User.objects.create(email='ops-secrets@example.com', is_active=True,
+                                              is_staff=True, is_superuser=True)
+        self.model_admin = AppSettingsAdmin(AppSettings, site)
+        self.request = RequestFactory().post('/')
+        self.request.user = self.admin_user
+
+    def test_change_page_html_contains_no_secret(self):
+        from django_otp.plugins.otp_totp.models import TOTPDevice
+        device = TOTPDevice.objects.create(user=self.admin_user, name='t', confirmed=True)
+        self.client.force_login(self.admin_user)
+        session = self.client.session
+        session['otp_device_id'] = device.persistent_id
+        session.save()
+        response = self.client.get(f'/manage-rb-panel/notifications/appsettings/{self.obj.pk}/change/')
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn('name="razorpay_key_secret"', html)  # the field is on the page...
+        for name, value in self.secrets.items():
+            with self.subTest(field=name):
+                self.assertNotIn(value, html)  # ...but its value never is
+        self.assertIn('Saved (hidden)', html)
+
+    def _submit(self, overrides):
+        from django.forms.models import model_to_dict
+        Form = self.model_admin.get_form(self.request, self.obj)
+        data = {k: v for k, v in model_to_dict(self.obj).items() if v is not None}
+        data.update({name: '' for name in self.secret_fields})  # browser sends blanks
+        data.update(overrides)
+        form = Form(data, instance=AppSettings.objects.get(pk=self.obj.pk))
+        self.assertTrue(form.is_valid(), form.errors)
+        obj = form.save(commit=False)
+        self.model_admin.save_model(self.request, obj, form, change=True)
+        return form
+
+    def test_blank_keeps_every_saved_secret(self):
+        form = self._submit({})
+        fresh = AppSettings.objects.get(pk=self.obj.pk)
+        for name, value in self.secrets.items():
+            with self.subTest(field=name):
+                self.assertEqual(getattr(fresh, name), value)
+                self.assertNotIn(name, form.changed_data)
+
+    def test_new_value_replaces_only_that_secret(self):
+        form = self._submit({'razorpay_key_secret': 'new-secret'})
+        fresh = AppSettings.objects.get(pk=self.obj.pk)
+        self.assertEqual(fresh.razorpay_key_secret, 'new-secret')
+        self.assertEqual(fresh.whatsapp_api_token, self.secrets['whatsapp_api_token'])
+        self.assertIn('razorpay_key_secret', form.changed_data)
+
+
+class EncryptCarrierCredentialsMigrationTests(TransactionTestCase):
+    """0015 must encrypt the existing plaintext carrier credentials in place
+    (not just new writes), keep them readable, and reverse cleanly."""
+
+    FIELDS = ('dhl_api_secret', 'fedex_secret_key', 'aramex_password',
+              'bluedart_api_token', 'bluedart_license_key')
+    BEFORE = [('notifications', '0014_alter_appsettings_razorpay_key_secret_and_more')]
+    AFTER = [('notifications', '0015_encrypt_carrier_credentials')]
+
+    def _raw(self):
+        cols = ', '.join(self.FIELDS)
+        with connection.cursor() as cur:
+            cur.execute(f'SELECT {cols} FROM notifications_appsettings WHERE id = 1')
+            return dict(zip(self.FIELDS, cur.fetchone()))
+
+    def test_existing_plaintext_is_encrypted_and_reverse_restores_it(self):
+        from django.db.migrations.executor import MigrationExecutor
+        executor = MigrationExecutor(connection)
+        executor.migrate(self.BEFORE)
+        old = executor.loader.project_state(self.BEFORE).apps.get_model('notifications', 'AppSettings')
+        plain = {name: f'plain-{name}' for name in self.FIELDS}
+        old.objects.update_or_create(pk=1, defaults=dict(plain, warehouse_address='W'))
+
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(self.AFTER)
+        raw = self._raw()
+        for name in self.FIELDS:
+            with self.subTest(field=name):
+                self.assertNotEqual(raw[name], plain[name])   # ciphertext on disk
+                self.assertTrue(raw[name].startswith('gAAAA'))  # Fernet token
+        fresh = AppSettings.objects.get(pk=1)
+        for name in self.FIELDS:
+            self.assertEqual(getattr(fresh, name), plain[name])  # app still reads it
+
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(self.BEFORE)
+        self.assertEqual(self._raw(), plain)
+
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes('notifications'))

@@ -17,6 +17,7 @@
     <meta name="theme-color" content="#2b2c41">
     <link rel="stylesheet" href="{% static 'css/main.css' %}">
     <script src="{% static 'js/form-loading.js' %}"></script>
+    <script src="{% static 'js/csp-actions.js' %}"></script>
     {% block extra_css %}{% endblock %}
     <style>
         /* Mobile Menu Toggle & Brand Override to prevent browser caching issues */
@@ -89,14 +90,14 @@
     <div class="layout">
         <!-- Mobile Header (Visible only on mobile) -->
         <header class="mobile-header">
-            <button class="menu-toggle" onclick="toggleSidebar()" aria-label="Toggle Navigation Menu">
+            <button class="menu-toggle" data-call="toggleSidebar" aria-label="Toggle Navigation Menu">
                 <span class="hamburger-bar"></span>
                 <span class="hamburger-bar"></span>
                 <span class="hamburger-bar"></span>
             </button>
             <span class="mobile-brand">{% block brand_name_mobile %}<span>Camel</span>Trunk{% endblock %}</span>
             <div class="mobile-user">
-                <button type="button" class="mobile-user-btn" onclick="toggleMobileAccount()" aria-label="Account">
+                <button type="button" class="mobile-user-btn" data-call="toggleMobileAccount" aria-label="Account">
                     {{ user.first_name|first|default:user.email|first|upper }}
                 </button>
                 <div class="mobile-user-panel" id="mobile-account-menu">
@@ -116,7 +117,7 @@
                 <img class="brand-mark" src="{% static 'img/brand/icon.svg' %}" alt="" aria-hidden="true">
                 {% endblock %}
                 <h1>{% block brand_name %}<span>Camel</span>Trunk{% endblock %}</h1>
-                <button type="button" class="sidebar-close" onclick="toggleSidebar()" aria-label="Close menu">&times;</button>
+                <button type="button" class="sidebar-close" data-call="toggleSidebar" aria-label="Close menu">&times;</button>
             </div>
 
             <nav class="sidebar-nav">
@@ -285,7 +286,7 @@
         </main>
 
         <!-- Sidebar Overlay (for mobile) -->
-        <div class="sidebar-overlay" onclick="toggleSidebar()"></div>
+        <div class="sidebar-overlay" data-call="toggleSidebar"></div>
 
         <!-- Bottom Tab Bar (mobile only) -->
         <nav class="bottom-tab-bar">
@@ -343,35 +344,7 @@
 
     {% block extra_js %}{% endblock %}
 
-    <script>
-        function toggleSidebar() {
-            document.querySelector('.sidebar').classList.toggle('open');
-            document.querySelector('.sidebar-overlay').classList.toggle('active');
-            document.querySelector('.menu-toggle').classList.toggle('open');
-        }
-
-        function toggleMobileAccount() {
-            document.getElementById('mobile-account-menu').classList.toggle('open');
-        }
-
-        document.addEventListener('click', function (e) {
-            const panel = document.getElementById('mobile-account-menu');
-            if (panel && panel.classList.contains('open') && !e.target.closest('.mobile-user')) {
-                panel.classList.remove('open');
-            }
-        });
-
-        // Copy to clipboard utility
-        function copyToClipboard(text, button) {
-            navigator.clipboard.writeText(text).then(() => {
-                const originalText = button.innerHTML;
-                button.innerHTML = '<svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" style="vertical-align: -1px;"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg> Copied!';
-                setTimeout(() => {
-                    button.innerHTML = originalText;
-                }, 2000);
-            });
-        }
-    </script>
+    <script src="{% static 'js/app-shell.js' %}"></script>
 </body>
 
 </html>

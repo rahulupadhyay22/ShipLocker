@@ -97,10 +97,10 @@
                         <img src="{{ image.image_url }}" alt="Inspection photo"
                             class="inspection-photo-item" loading="lazy" width="200" height="200"
                             data-index="{{ forloop.counter0 }}"
-                            onclick="openImagePreview(this)">
+                            data-call="openImagePreview">
                         {% if image.is_primary %}<span class="pd-photo-primary-tag">Primary</span>{% endif %}
                         {% if forloop.counter0 == 3 and parcel.images.all|length > 4 %}
-                        <button type="button" class="pd-photo-more" onclick="openImagePreview(this.previousElementSibling)">
+                        <button type="button" class="pd-photo-more" data-call="openPreviousImagePreview">
                             +{{ parcel.images.all|length|add:"-4" }}
                         </button>
                         {% endif %}
@@ -192,7 +192,7 @@
                 <div class="pd-form-divider"></div>
 
                 <div class="pd-form-actions">
-                    <button type="button" class="btn btn-secondary" onclick="document.getElementById('returnModal').style.display='flex'">
+                    <button type="button" class="btn btn-secondary" data-show="#returnModal">
                         Request Return
                     </button>
                 </div>
@@ -312,13 +312,13 @@
                     </svg>
                     <span>Ship This Item</span>
                 </a>
-                <button type="button" class="btn btn-secondary pd-action-btn" onclick="document.getElementById('returnModal').style.display='flex'">
+                <button type="button" class="btn btn-secondary pd-action-btn" data-show="#returnModal">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a5 5 0 015 5v1M3 10l4-4M3 10l4 4" />
                     </svg>
                     <span>Request Return</span>
                 </button>
-                <button type="button" class="btn btn-danger pd-action-btn" onclick="document.getElementById('discardModal').style.display='flex'">
+                <button type="button" class="btn btn-danger pd-action-btn" data-show="#discardModal">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                     </svg>
@@ -372,13 +372,13 @@
         </svg>
         Ship This Item
     </a>
-    <button type="button" class="pd-mobile-bar-btn" onclick="document.getElementById('returnModal').style.display='flex'">
+    <button type="button" class="pd-mobile-bar-btn" data-show="#returnModal">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a5 5 0 015 5v1M3 10l4-4M3 10l4 4" />
         </svg>
         Request Return
     </button>
-    <button type="button" class="pd-mobile-bar-btn pd-mobile-bar-btn-danger" onclick="document.getElementById('discardModal').style.display='flex'">
+    <button type="button" class="pd-mobile-bar-btn pd-mobile-bar-btn-danger" data-show="#discardModal">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
         </svg>
@@ -393,7 +393,7 @@
     <div class="card" style="width: 100%; max-width: 500px; margin: 1.5rem; animation: slideUp 0.3s ease-out;">
         <div class="card-header">
             <h3>Request Return</h3>
-            <button onclick="document.getElementById('returnModal').style.display='none'"
+            <button data-hide="#returnModal"
                 style="background: none; border: none; font-size: 1.5rem; cursor: pointer; color: var(--text-secondary);">&times;</button>
         </div>
         <div class="card-body">
@@ -420,7 +420,7 @@
         style="width: 100%; max-width: 500px; margin: 1.5rem; border-color: var(--danger-bg); animation: slideUp 0.3s ease-out;">
         <div class="card-header" style="background: var(--danger-bg); border-bottom-color: #FCA5A5;">
             <h3 style="color: var(--danger-text); display: flex; align-items: center; gap: 0.5rem;"><svg width="18" height="18" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/></svg> Confirm Discard</h3>
-            <button onclick="document.getElementById('discardModal').style.display='none'"
+            <button data-hide="#discardModal"
                 style="background: none; border: none; font-size: 1.5rem; cursor: pointer; color: var(--danger-text);">&times;</button>
         </div>
         <div class="card-body">
@@ -567,13 +567,13 @@
 
 <!-- Image Preview Modal HTML -->
 <div id="imagePreviewModal" class="image-preview-modal">
-    <button onclick="closeImagePreview()" class="image-preview-close" aria-label="Close Preview">&times;</button>
-    <button id="prevImageBtn" onclick="prevImage()" class="image-preview-nav image-preview-nav-prev" aria-label="Previous Image">
+    <button data-call="closeImagePreview" class="image-preview-close" aria-label="Close Preview">&times;</button>
+    <button id="prevImageBtn" data-call="prevImage" class="image-preview-nav image-preview-nav-prev" aria-label="Previous Image">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" style="width: 24px; height: 24px;">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M15 19l-7-7 7-7" />
         </svg>
     </button>
-    <button id="nextImageBtn" onclick="nextImage()" class="image-preview-nav image-preview-nav-next" aria-label="Next Image">
+    <button id="nextImageBtn" data-call="nextImage" class="image-preview-nav image-preview-nav-next" aria-label="Next Image">
         <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" style="width: 24px; height: 24px;">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7" />
         </svg>
@@ -586,7 +586,7 @@
     </div>
 </div>
 
-<script>
+<script nonce="{{ csp_nonce }}">
     window.onclick = function (event) {
         if (event.target.id === 'returnModal') document.getElementById('returnModal').style.display = "none";
         if (event.target.id === 'discardModal') document.getElementById('discardModal').style.display = "none";
@@ -609,6 +609,10 @@
         modal.style.display = 'flex';
         setTimeout(() => { modal.classList.add('show'); }, 10);
         document.body.style.overflow = 'hidden';
+    }
+
+    function openPreviousImagePreview(button) {
+        openImagePreview(button.previousElementSibling);
     }
 
     function closeImagePreview() {
@@ -671,7 +675,7 @@
      as templates/accounts/_premium_checkout_script.html, adapted because the
      create-order call here needs to send the return reason as a form body. -->
 <script src="https://checkout.razorpay.com/v1/checkout.js" defer></script>
-<script>
+<script nonce="{{ csp_nonce }}">
     (function () {
         const returnForm = document.getElementById('returnForm');
         if (!returnForm) return;

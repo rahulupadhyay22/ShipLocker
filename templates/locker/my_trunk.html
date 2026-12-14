@@ -198,7 +198,7 @@
 </div>
 {% endif %}
 
-<script>
+<script nonce="{{ csp_nonce }}">
     (function () {
         var grid = document.getElementById('trunk-grid');
         if (!grid) return;

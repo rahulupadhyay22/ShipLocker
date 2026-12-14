@@ -347,29 +347,30 @@ class InvoiceService:
         from reportlab.lib.units import mm
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
         from reportlab.lib.styles import getSampleStyleSheet
+        from indiabox.pdf_text import pdf_text
 
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=20 * mm, bottomMargin=20 * mm)
         styles = getSampleStyleSheet()
         story = []
 
-        story.append(Paragraph(context['company_legal_name'] or 'CamelTrunk', styles['Title']))
-        story.append(Paragraph((context['company_registered_address'] or '').replace('\n', '<br/>'), styles['Normal']))
+        story.append(Paragraph(pdf_text(context['company_legal_name'] or 'CamelTrunk'), styles['Title']))
+        story.append(Paragraph(pdf_text(context['company_registered_address'], multiline=True), styles['Normal']))
         story.append(Paragraph(
-            f"GSTIN: {context['company_gstin'] or '-'} | PAN: {context['company_pan'] or '-'}",
+            f"GSTIN: {pdf_text(context['company_gstin'] or '-')} | PAN: {pdf_text(context['company_pan'] or '-')}",
             styles['Normal'],
         ))
         story.append(Spacer(1, 10 * mm))
 
-        story.append(Paragraph(f"Invoice Number: {context['invoice_number']}", styles['Heading2']))
+        story.append(Paragraph(f"Invoice Number: {pdf_text(context['invoice_number'])}", styles['Heading2']))
         story.append(Paragraph(f"Invoice Date: {context['invoice_date'].strftime('%d %b %Y')}", styles['Normal']))
         story.append(Spacer(1, 5 * mm))
 
         story.append(Paragraph('Bill To:', styles['Heading3']))
-        story.append(Paragraph(context['customer_name'], styles['Normal']))
-        story.append(Paragraph(context['billing_address'].replace('\n', '<br/>'), styles['Normal']))
+        story.append(Paragraph(pdf_text(context['customer_name']), styles['Normal']))
+        story.append(Paragraph(pdf_text(context['billing_address'], multiline=True), styles['Normal']))
         if context.get('customer_gstin'):
-            story.append(Paragraph(f"GSTIN: {context['customer_gstin']}", styles['Normal']))
+            story.append(Paragraph(f"GSTIN: {pdf_text(context['customer_gstin'])}", styles['Normal']))
         story.append(Spacer(1, 8 * mm))
 
         rows = [['Description', 'Amount (INR)']]
@@ -409,7 +410,8 @@ class InvoiceService:
 
         if context.get('payment_reference'):
             story.append(Paragraph(
-                f"Paid via {context.get('payment_method') or 'online payment'} — Reference: {context['payment_reference']}",
+                f"Paid via {pdf_text(context.get('payment_method') or 'online payment')} — "
+                f"Reference: {pdf_text(context['payment_reference'])}",
                 styles['Normal'],
             ))
 
@@ -530,26 +532,27 @@ class PersonalShopInvoiceService:
         from reportlab.lib.units import mm
         from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
         from reportlab.lib.styles import getSampleStyleSheet
+        from indiabox.pdf_text import pdf_text
 
         buffer = io.BytesIO()
         doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=20 * mm, bottomMargin=20 * mm)
         styles = getSampleStyleSheet()
         story = []
 
-        story.append(Paragraph(context['company_legal_name'] or 'CamelTrunk', styles['Title']))
-        story.append(Paragraph((context['company_registered_address'] or '').replace('\n', '<br/>'), styles['Normal']))
-        story.append(Paragraph(f"GSTIN: {context['company_gstin'] or '-'}", styles['Normal']))
+        story.append(Paragraph(pdf_text(context['company_legal_name'] or 'CamelTrunk'), styles['Title']))
+        story.append(Paragraph(pdf_text(context['company_registered_address'], multiline=True), styles['Normal']))
+        story.append(Paragraph(f"GSTIN: {pdf_text(context['company_gstin'] or '-')}", styles['Normal']))
         story.append(Spacer(1, 10 * mm))
 
-        story.append(Paragraph(f"Invoice Number: {context['invoice_number']}", styles['Heading2']))
+        story.append(Paragraph(f"Invoice Number: {pdf_text(context['invoice_number'])}", styles['Heading2']))
         story.append(Paragraph(f"Invoice Date: {context['invoice_date'].strftime('%d %b %Y')}", styles['Normal']))
-        story.append(Paragraph(f"Request: {context['request_display_id']}", styles['Normal']))
+        story.append(Paragraph(f"Request: {pdf_text(context['request_display_id'])}", styles['Normal']))
         story.append(Spacer(1, 5 * mm))
 
         story.append(Paragraph('Bill To:', styles['Heading3']))
-        story.append(Paragraph(context['customer_name'], styles['Normal']))
+        story.append(Paragraph(pdf_text(context['customer_name']), styles['Normal']))
         if context.get('customer_email'):
-            story.append(Paragraph(context['customer_email'], styles['Normal']))
+            story.append(Paragraph(pdf_text(context['customer_email']), styles['Normal']))
         story.append(Spacer(1, 8 * mm))
 
         rows = [['Description', 'Amount (INR)']]
@@ -589,7 +592,8 @@ class PersonalShopInvoiceService:
 
         if context.get('payment_reference'):
             story.append(Paragraph(
-                f"Paid via {context.get('payment_method') or 'online payment'} — Reference: {context['payment_reference']}",
+                f"Paid via {pdf_text(context.get('payment_method') or 'online payment')} — "
+                f"Reference: {pdf_text(context['payment_reference'])}",
                 styles['Normal'],
             ))
 

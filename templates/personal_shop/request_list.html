@@ -26,13 +26,13 @@
 </div>
 
 <form method="get" class="ta-filter-bar">
-    <select name="status" class="form-input" onchange="this.form.submit()">
+    <select name="status" class="form-input" data-autosubmit>
         <option value="">All Statuses</option>
         {% for value, label in status_choices %}
         <option value="{{ value }}" {% if value == selected_status %}selected{% endif %}>{{ label }}</option>
         {% endfor %}
     </select>
-    <select name="request_type" class="form-input" onchange="this.form.submit()">
+    <select name="request_type" class="form-input" data-autosubmit>
         <option value="">All Types</option>
         {% for value, label in type_choices %}
         <option value="{{ value }}" {% if value == selected_type %}selected{% endif %}>{{ label }}</option>

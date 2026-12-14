@@ -120,7 +120,7 @@
             <span>
                 <span class="profile-summary-value">{{ locker.locker_id }}</span>
                 <button type="button" class="profile-copy-btn"
-                    onclick="copyToClipboard('{{ locker.locker_id|escapejs }}', this)" aria-label="Copy Trunk ID">
+                    data-copy="{{ locker.locker_id }}" aria-label="Copy Trunk ID">
                     <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                             d="M8 7V5a2 2 0 012-2h9a2 2 0 012 2v9a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v9a2 2 0 002 2h9a2 2 0 002-2v-2M8 7h7a2 2 0 012 2v7" />
@@ -151,7 +151,7 @@
                         <div class="locker-address-trunk-value">
                             <span class="profile-summary-value">{{ locker.locker_id }}</span>
                             <button type="button" class="profile-copy-btn"
-                                onclick="copyToClipboard('{{ locker.locker_id|escapejs }}', this)" aria-label="Copy Trunk ID">
+                                data-copy="{{ locker.locker_id }}" aria-label="Copy Trunk ID">
                                 <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                         d="M8 7V5a2 2 0 012-2h9a2 2 0 012 2v9a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v9a2 2 0 002 2h9a2 2 0 002-2v-2M8 7h7a2 2 0 012 2v7" />
@@ -168,7 +168,7 @@
                     </svg>
                     <p>{{ locker.address|linebreaksbr }}</p>
                     <button type="button" class="profile-copy-btn locker-address-block-copy"
-                        onclick="copyToClipboard('{{ locker.address|escapejs }}', this)" aria-label="Copy Address">
+                        data-copy="{{ locker.address }}" aria-label="Copy Address">
                         <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                 d="M8 7V5a2 2 0 012-2h9a2 2 0 012 2v9a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v9a2 2 0 002 2h9a2 2 0 002-2v-2M8 7h7a2 2 0 012 2v7" />
@@ -183,7 +183,7 @@
                     </svg>
                     <span>{{ support_phone }}</span>
                     <button type="button" class="profile-copy-btn"
-                        onclick="copyToClipboard('{{ support_phone|escapejs }}', this)" aria-label="Copy Support Mobile Number">
+                        data-copy="{{ support_phone }}" aria-label="Copy Support Mobile Number">
                         <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                 d="M8 7V5a2 2 0 012-2h9a2 2 0 012 2v9a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v9a2 2 0 002 2h9a2 2 0 002-2v-2M8 7h7a2 2 0 012 2v7" />
@@ -198,7 +198,7 @@
                     </svg>
                     <span>{{ support_email }}</span>
                     <button type="button" class="profile-copy-btn"
-                        onclick="copyToClipboard('{{ support_email|escapejs }}', this)" aria-label="Copy Support Email">
+                        data-copy="{{ support_email }}" aria-label="Copy Support Email">
                         <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                 d="M8 7V5a2 2 0 012-2h9a2 2 0 012 2v9a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v9a2 2 0 002 2h9a2 2 0 002-2v-2M8 7h7a2 2 0 012 2v7" />
@@ -554,7 +554,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ csp_nonce }}">
     function isAccordionLayout() {
         return window.matchMedia('(max-width: 768px)').matches;
     }

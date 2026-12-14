@@ -136,6 +136,7 @@ TEMPLATES = [
                 'django.contrib.messages.context_processors.messages',
                 'indiabox.context_processors.app_settings',
                 'indiabox.context_processors.nav_counts',
+                'indiabox.context_processors.csp_nonce',
             ],
         },
     },
@@ -321,6 +322,10 @@ LOGOUT_REDIRECT_URL = '/'
 # CACHE CONFIGURATION (Redis when available, LocMemCache fallback)
 # =============================================================================
 REDIS_URL = os.getenv('REDIS_URL', '').strip()
+
+# Strict script CSP (nonces, no inline handlers): report-only until this is
+# set true -- see indiabox.middleware.SecurityHeadersMiddleware.
+CSP_ENFORCE = os.getenv('CSP_ENFORCE', 'False').strip().lower() == 'true'
 
 if REDIS_URL:
     CACHES = {

@@ -56,7 +56,7 @@
                     <div class="card-header">
                         <h3>Select Items to Ship</h3>
                         <label style="display: flex; align-items: center; gap: 0.5rem; font-size: 0.85rem; font-weight: 600; cursor: pointer;">
-                            <input type="checkbox" id="selectAllParcels" onchange="toggleSelectAll(this)">
+                            <input type="checkbox" id="selectAllParcels" data-call="toggleSelectAll">
                             Select All
                         </label>
                     </div>
@@ -68,7 +68,7 @@
                                 data-item-price="{{ parcel.item_price|default:'0' }}">
                                 <input type="checkbox" name="parcels" value="{{ parcel.id }}" class="parcel-checkbox"
                                     {% if parcel.id|stringformat:"s" in preselected_ids %}checked{% endif %}
-                                    onchange="updateSummary()">
+                                    data-call="updateSummary">
                                 <div class="psc-content">
                                     <div class="psc-image">
                                         {% if parcel.images.first %}
@@ -85,7 +85,7 @@
                                         <div class="psc-received">Received {{ parcel.received_at|date:"d M Y" }}</div>
                                     </div>
                                     <button type="button" class="psc-remove" aria-label="Remove"
-                                        onclick="event.preventDefault(); this.closest('.parcel-select-card').querySelector('.parcel-checkbox').checked=false; updateSummary();">
+                                        data-call="removeParcelCard">
                                         <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                                     </button>
                                 </div>
@@ -146,7 +146,7 @@
                         </div>
 
                         <button type="button" class="btn btn-primary" id="step1NextBtn" disabled
-                            style="width: 100%; justify-content: center; margin-top: 1.5rem;" onclick="goToStep(2)">
+                            style="width: 100%; justify-content: center; margin-top: 1.5rem;" data-call="goToStep" data-arg="2">
                             Continue to Shipment Details →
                         </button>
                     </div>
@@ -177,7 +177,7 @@
                             data-postal="{{ addr.postal_code }}"
                             data-country="{{ addr.country }}">
                             <input type="radio" name="address_choice" value="{{ addr.id }}"
-                                {% if forloop.first %}checked{% endif %} onchange="selectSavedAddress(this)">
+                                {% if forloop.first %}checked{% endif %} data-call="selectSavedAddress">
                             <span class="arc-content">
                                 <strong>{{ addr.label|default:"Address" }}{% if addr.is_default %} <span class="arc-default-badge">Default</span>{% endif %}</strong>
                                 <span>{{ addr.recipient_name }}</span>
@@ -187,7 +187,7 @@
                         </label>
                         {% endfor %}
                         <label class="address-radio-card address-radio-card-new">
-                            <input type="radio" name="address_choice" value="new" onchange="selectSavedAddress(this)">
+                            <input type="radio" name="address_choice" value="new" data-call="selectSavedAddress">
                             <span class="arc-content arc-content-new">+ Add a New Address</span>
                         </label>
                     </div>
@@ -227,7 +227,7 @@
                     </div>
                     <div class="form-group">
                         <label class="form-label">Country</label>
-                        <select name="country" class="form-control" required onchange="updateSummary()">
+                        <select name="country" class="form-control" required data-call="updateSummary">
                             <option value="">Select...</option>
                             {% for zone in zones %}
                             {% for country_code in zone.get_countries_list %}
@@ -262,8 +262,8 @@
                 </div>
 
                 <div class="wizard-nav-row">
-                    <button type="button" class="btn btn-secondary" onclick="goToStep(1)">← Back</button>
-                    <button type="button" class="btn btn-primary" onclick="goToStep(3)">Continue to Service →</button>
+                    <button type="button" class="btn btn-secondary" data-call="goToStep" data-arg="1">← Back</button>
+                    <button type="button" class="btn btn-primary" data-call="goToStep" data-arg="3">Continue to Service →</button>
                 </div>
             </div>
         </div>
@@ -285,7 +285,7 @@
                 <div class="radio-group" id="addonOptions">
                     {% for opt in addon_options %}
                     <label class="radio-card">
-                        <input type="checkbox" name="addons" value="{{ opt.code }}" class="addon-checkbox" data-addon-code="{{ opt.code }}" onchange="updateSummary()">
+                        <input type="checkbox" name="addons" value="{{ opt.code }}" class="addon-checkbox" data-addon-code="{{ opt.code }}" data-call="updateSummary">
                         <span class="rc-content">
                             <div>
                                 <strong>{{ opt.label }}</strong>
@@ -298,8 +298,8 @@
                 </div>
 
                 <div class="wizard-nav-row">
-                    <button type="button" class="btn btn-secondary" onclick="goToStep(2)">← Back</button>
-                    <button type="button" class="btn btn-primary" onclick="goToStep(4)">Continue to Review →</button>
+                    <button type="button" class="btn btn-secondary" data-call="goToStep" data-arg="2">← Back</button>
+                    <button type="button" class="btn btn-primary" data-call="goToStep" data-arg="4">Continue to Review →</button>
                 </div>
             </div>
         </div>
@@ -333,7 +333,7 @@
                             <strong id="declarationStatusText">Not signed yet</strong>
                             <p id="declarationStatusHelp" style="margin-top: 0.25rem; font-size: 0.85rem;">Review your shipment contents and sign the customs declaration before submitting.</p>
                         </div>
-                        <button type="button" class="btn btn-primary btn-sm" id="declarationActionBtn" onclick="openDeclarationModal()">Review &amp; Sign Declaration →</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="declarationActionBtn" data-call="openDeclarationModal">Review &amp; Sign Declaration →</button>
                     </div>
 
                     <p id="declarationRequiredError" class="modern-alert" hidden
@@ -350,7 +350,7 @@
                 <dialog id="declarationModal" class="declaration-modal">
                     <div class="declaration-modal-header">
                         <h3 style="margin: 0;">Customs Declaration &amp; Authorization</h3>
-                        <button type="button" class="declaration-modal-close" onclick="closeDeclarationModal()" aria-label="Close">
+                        <button type="button" class="declaration-modal-close" data-call="closeDeclarationModal" aria-label="Close">
                             <svg width="16" height="16" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                         </button>
                     </div>
@@ -418,8 +418,8 @@
                     </div>
 
                     <div class="declaration-modal-footer">
-                        <button type="button" class="btn btn-secondary" onclick="closeDeclarationModal()">Cancel</button>
-                        <button type="button" class="btn btn-primary" onclick="signDeclaration()">Sign &amp; Close</button>
+                        <button type="button" class="btn btn-secondary" data-call="closeDeclarationModal">Cancel</button>
+                        <button type="button" class="btn btn-primary" data-call="signDeclaration">Sign &amp; Close</button>
                     </div>
                 </dialog>
 
@@ -432,8 +432,8 @@
                 </div>
 
                 <div class="wizard-nav-row">
-                    <button type="button" class="btn btn-secondary" onclick="goToStep(3)">← Back</button>
-                    <button type="submit" class="btn btn-primary" id="submitBtn" onclick="return confirmDeclarationSigned(event)">Create Shipment</button>
+                    <button type="button" class="btn btn-secondary" data-call="goToStep" data-arg="3">← Back</button>
+                    <button type="submit" class="btn btn-primary" id="submitBtn" data-call="confirmDeclarationSigned">Create Shipment</button>
                 </div>
             </div>
         </div>
@@ -453,7 +453,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ csp_nonce }}">
     const ZONES_DATA = JSON.parse('{{ zones_json|escapejs }}');
     const CONSOLIDATION_FEE = parseFloat('{{ consolidation_fee_amount|default:"0" }}') || 0;
     const CONSOLIDATION_FEE_STANDARD = parseFloat('{{ consolidation_fee_standard|default:"0" }}') || 0;
@@ -739,7 +739,14 @@
         closeDeclarationModal();
     }
 
-    function confirmDeclarationSigned(e) {
+    function removeParcelCard(button, e) {
+        e.preventDefault();
+        button.closest('.parcel-select-card').querySelector('.parcel-checkbox').checked = false;
+        updateSummary();
+    }
+
+    // Called via data-call (csp-actions.js) as fn(element, event).
+    function confirmDeclarationSigned(button, e) {
         const signed = document.getElementById('signatureAgreeField').value === 'on';
         const requiredError = document.getElementById('declarationRequiredError');
 

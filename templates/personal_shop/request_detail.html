@@ -162,7 +162,7 @@
     </a>
     {% endif %}
     {% if shop_request.is_cancellable %}
-    <form method="post" action="{% url 'personal_shop:request_cancel' pk=shop_request.pk %}" onsubmit="return confirm('Cancel this request?');">
+    <form method="post" action="{% url 'personal_shop:request_cancel' pk=shop_request.pk %}" data-confirm="Cancel this request?">
         {% csrf_token %}
         <button type="submit" class="ta-action-row ta-action-row-btn">
             <span class="card-icon-badge badge-danger">&#10005;</span>
@@ -192,7 +192,7 @@
 {% endblock %}
 
 {% block extra_js %}
-<script>
+<script nonce="{{ csp_nonce }}">
     document.querySelectorAll('.ta-show-more').forEach(function (btn) {
         btn.addEventListener('click', function () {
             var dd = btn.previousElementSibling;

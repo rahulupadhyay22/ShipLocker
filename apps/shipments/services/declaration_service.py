@@ -37,7 +37,7 @@ class DeclarationService:
     @staticmethod
     def generate_pdf(shipment, parcels):
         import io
-        from xml.sax.saxutils import escape
+        from indiabox.pdf_text import pdf_text
         from reportlab.lib.pagesizes import A4
         from reportlab.lib import colors
         from reportlab.lib.units import mm
@@ -50,17 +50,17 @@ class DeclarationService:
         story = []
 
         story.append(Paragraph('CamelTrunk Customs Declaration & Authorization', styles['Title']))
-        story.append(Paragraph(f"Shipment: {shipment.display_id}", styles['Normal']))
+        story.append(Paragraph(f"Shipment: {pdf_text(shipment.display_id)}", styles['Normal']))
         story.append(Spacer(1, 5 * mm))
 
         story.append(Paragraph('Ship To:', styles['Heading3']))
-        story.append(Paragraph(shipment.recipient_name, styles['Normal']))
+        story.append(Paragraph(pdf_text(shipment.recipient_name), styles['Normal']))
         address_lines = [shipment.address_line1]
         if shipment.address_line2:
             address_lines.append(shipment.address_line2)
         address_lines.append(f"{shipment.city}, {shipment.state} {shipment.postal_code}")
         address_lines.append(shipment.country)
-        story.append(Paragraph('<br/>'.join(address_lines), styles['Normal']))
+        story.append(Paragraph('<br/>'.join(pdf_text(line) for line in address_lines), styles['Normal']))
         story.append(Spacer(1, 8 * mm))
 
         story.append(Paragraph('Shipment Contents', styles['Heading3']))
@@ -104,11 +104,10 @@ class DeclarationService:
 
         story.append(Spacer(1, 5 * mm))
         story.append(Paragraph('Electronic Signature', styles['Heading3']))
-        # signature_name is free text a customer typed (no KYC/identity
-        # validation, by design — see spec) so it must be escaped before
-        # going into a reportlab Paragraph, which — unlike the plain-text
-        # Table cells above — interprets a subset of HTML-like markup.
-        story.append(Paragraph(f"Signed by: {escape(shipment.declaration_signed_name)}", styles['Normal']))
+        # Customer-typed text (here and in Ship To above) is escaped: a
+        # reportlab Paragraph, unlike the plain-text Table cells, interprets
+        # HTML-like markup -- see indiabox/pdf_text.py.
+        story.append(Paragraph(f"Signed by: {pdf_text(shipment.declaration_signed_name)}", styles['Normal']))
         story.append(Paragraph(
             f"Signed at: {shipment.declaration_signed_at.strftime('%d %b %Y, %H:%M %Z') if shipment.declaration_signed_at else '-'}",
             styles['Normal'],

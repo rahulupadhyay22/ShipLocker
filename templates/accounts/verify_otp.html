@@ -53,7 +53,7 @@
     <span>Secured with one-time codes — no passwords, ever.</span>
 </div>
 
-<script>
+<script nonce="{{ csp_nonce }}">
 (function () {
     var boxes = Array.prototype.slice.call(document.querySelectorAll('.auth-otp-box'));
     var combined = document.getElementById('otp-combined');
