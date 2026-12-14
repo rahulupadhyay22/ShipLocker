@@ -691,3 +691,7 @@ UNFOLD = {
 
 # Clear cache (rate-limit counters) between tests; see indiabox/test_runner.py
 TEST_RUNNER = "indiabox.test_runner.CacheClearingTestRunner"
+
+# Proxies in front of the app that append to X-Forwarded-For (Railway/Render
+# edge = 1; +1 per extra layer such as Cloudflare). See indiabox/client_ip.py.
+TRUSTED_PROXY_COUNT = int(os.getenv("TRUSTED_PROXY_COUNT", "1"))

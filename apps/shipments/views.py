@@ -424,14 +424,8 @@ class CreateShipmentView(LoginRequiredMixin, View):
 
                 from .services.declaration_service import DeclarationService
 
-                import ipaddress
-                x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-                candidate_ip = x_forwarded_for.split(',')[0].strip() if x_forwarded_for else request.META.get('REMOTE_ADDR')
-                try:
-                    ipaddress.ip_address(candidate_ip)
-                    client_ip = candidate_ip
-                except (ValueError, TypeError):
-                    client_ip = request.META.get('REMOTE_ADDR')
+                from indiabox.client_ip import get_client_ip
+                client_ip = get_client_ip(request)
 
                 # Create shipment with declaration_pending status
                 shipment = Shipment.objects.create(

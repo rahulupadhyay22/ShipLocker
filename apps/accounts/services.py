@@ -17,7 +17,19 @@ _storage_breaker = CircuitBreaker('supabase_storage', fail_threshold=5, reset_ti
 
 # Auth backs every login/OTP-verify request -- the busiest, most latency-
 # sensitive Supabase call in the app.
-_auth_breaker = CircuitBreaker('supabase_auth', fail_threshold=5, reset_timeout=60, max_concurrency=6)
+def _is_client_error(exc):
+    """A 4xx from Supabase Auth (wrong/expired OTP, Supabase's own per-email
+    rate limit) means the service answered: user error, not an outage."""
+    from supabase_auth.errors import AuthApiError
+    status = getattr(exc, 'status', None)
+    return isinstance(exc, AuthApiError) and isinstance(status, int) and 400 <= status < 500
+
+
+# Shared by every user: only real outages (timeouts, 5xx) may open it, or a
+# few wrong OTPs from one person would block login for everyone.
+_auth_breaker = CircuitBreaker(
+    'supabase_auth', fail_threshold=5, reset_timeout=60, max_concurrency=6, ignore=_is_client_error,
+)
 
 
 def get_supabase_client() -> Client:

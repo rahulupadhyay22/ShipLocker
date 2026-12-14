@@ -319,7 +319,9 @@ class ESignDeclarationTests(TestCase):
 
     # -- IP capture -------------------------------------------------------
 
-    def test_ip_captured_from_x_forwarded_for_first_entry(self):
+    def test_ip_captured_from_proxy_appended_entry_not_spoofable_first(self):
+        # The first entry is whatever the client sent; the last is what our
+        # proxy (TRUSTED_PROXY_COUNT=1) observed. Only the latter is evidence.
         self.client.force_login(self.user)
         response = self.client.post(
             reverse('shipments:create'),
@@ -327,7 +329,7 @@ class ESignDeclarationTests(TestCase):
             HTTP_X_FORWARDED_FOR='203.0.113.5, 70.41.3.18',
         )
         shipment = Shipment.objects.get()
-        self.assertEqual(shipment.declaration_signed_ip, '203.0.113.5')
+        self.assertEqual(shipment.declaration_signed_ip, '70.41.3.18')
 
     def test_ip_falls_back_to_remote_addr_without_forwarded_header(self):
         self.client.force_login(self.user)

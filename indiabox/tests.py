@@ -269,3 +269,105 @@ class CircuitBreakerTests(TestCase):
             with breaker.call():
                 pass
         self.assertTrue(any('RECOVERED' in m for m in recover_logs.output), 'recovery must also be logged, not just the trip')
+
+
+class AuthBreakerIgnoresUserErrorsTests(TestCase):
+    """H5: a wrong/expired OTP is a 4xx from Supabase -- the service is fine.
+    It must not count toward opening the shared auth circuit breaker, or a
+    handful of wrong codes locks every user out of login."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_wrong_otps_do_not_open_breaker(self):
+        from supabase_auth.errors import AuthApiError
+        from apps.accounts.services import _auth_breaker
+        for _ in range(10):
+            with self.assertRaises(AuthApiError):
+                with _auth_breaker.call():
+                    raise AuthApiError('Token has expired or is invalid', 403, 'otp_expired')
+        with _auth_breaker.call():
+            pass  # still closed: other users can log in
+
+    def test_real_outage_still_opens_breaker(self):
+        from supabase_auth.errors import AuthRetryableError
+        from apps.accounts.services import _auth_breaker
+        for _ in range(5):
+            with self.assertRaises(AuthRetryableError):
+                with _auth_breaker.call():
+                    raise AuthRetryableError('upstream down', 503)
+        with self.assertRaises(CircuitOpenError):
+            with _auth_breaker.call():
+                pass
+
+
+class ClientIpTests(TestCase):
+    """H6: the client controls the left part of X-Forwarded-For; only the
+    entry added by our own proxy (rightmost, TRUSTED_PROXY_COUNT=1) counts."""
+
+    def _req(self, xff=None, remote='10.0.0.1'):
+        req = RequestFactory().get('/')
+        req.META['REMOTE_ADDR'] = remote
+        if xff is not None:
+            req.META['HTTP_X_FORWARDED_FOR'] = xff
+        return req
+
+    def test_uses_proxy_appended_entry_not_spoofed_one(self):
+        from indiabox.client_ip import get_client_ip
+        self.assertEqual(get_client_ip(self._req('6.6.6.6, 203.0.113.5')), '203.0.113.5')
+
+    def test_no_header_uses_remote_addr(self):
+        from indiabox.client_ip import get_client_ip
+        self.assertEqual(get_client_ip(self._req()), '10.0.0.1')
+
+    def test_garbage_falls_back_to_remote_addr(self):
+        from indiabox.client_ip import get_client_ip
+        self.assertEqual(get_client_ip(self._req('not-an-ip')), '10.0.0.1')
+
+
+@override_settings(RATE_LIMIT_SETTINGS={
+    'auth': {'max_attempts': 5, 'window': 300, 'backoff_base': 60, 'backoff_max': 3600},
+    'public': {'max_attempts': 30, 'window': 3600},
+    'authenticated': {'max_attempts': 50, 'window': 3600},
+})
+class OtpBruteForceTests(TestCase):
+    """H6 end to end through the real middleware + views."""
+
+    def setUp(self):
+        cache.clear()
+
+    def _start_otp_session(self):
+        session = self.client.session
+        session['pending_email'] = 'victim@example.com'
+        session['otp_session_token'] = 'tok'
+        session.save()
+
+    def test_extra_email_field_does_not_reset_verify_counter(self):
+        from unittest.mock import patch
+        from supabase_auth.errors import AuthApiError
+        self._start_otp_session()
+        codes = []
+        with patch('apps.accounts.services.SupabaseAuth.__init__', return_value=None), \
+                patch('apps.accounts.services.SupabaseAuth.verify_otp',
+                      side_effect=AuthApiError('invalid', 403, 'otp_expired')):
+            for i in range(7):
+                resp = self.client.post('/accounts/verify-otp/', {
+                    'otp': f'{100000 + i}', 'otp_session_token': 'tok',
+                    'email': f'random{i}@example.com',  # attacker's counter-reset trick
+                    # rotate the spoofable part of XFF too
+                }, HTTP_X_FORWARDED_FOR=f'6.6.6.{i}, 203.0.113.{i}')
+                codes.append(resp.status_code)
+        self.assertEqual(codes[:5], [200] * 5)
+        self.assertEqual(codes[5:], [403, 403])
+
+    def test_rotating_spoofed_xff_does_not_reset_ip_counter(self):
+        from unittest.mock import patch
+        codes = []
+        with patch('apps.accounts.services.SupabaseAuth.__init__', return_value=None), \
+                patch('apps.accounts.services.SupabaseAuth.sign_in_with_otp', return_value=None):
+            for i in range(7):
+                resp = self.client.post('/accounts/login/', {'email': f'user{i}@example.com'},
+                                        HTTP_X_FORWARDED_FOR=f'6.6.6.{i}, 203.0.113.9')
+                codes.append(resp.status_code)
+        self.assertNotIn(403, codes[:5])
+        self.assertEqual(codes[5:], [403, 403])
