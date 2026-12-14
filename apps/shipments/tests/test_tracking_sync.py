@@ -52,8 +52,9 @@ class TrackingSyncTests(TestCase):
         self.assertEqual(TrackingEvent.objects.filter(shipment=self.shipment).count(), 2)
 
     def test_new_scans_saved_even_when_status_unchanged(self):
-        self._sync(_result('in_transit', [_event('pickup', 5)]))
-        self._sync(_result('in_transit', [_event('pickup', 5), _event('arrived_facility', 1)]))
+        pickup = _event('pickup', 5)  # built once: two now()-based builds can straddle a second
+        self._sync(_result('in_transit', [pickup]))
+        self._sync(_result('in_transit', [pickup, _event('arrived_facility', 1)]))
         self.assertEqual(TrackingEvent.objects.filter(shipment=self.shipment).count(), 2)
 
     def test_resync_does_not_duplicate_events(self):
