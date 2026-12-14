@@ -4,6 +4,20 @@ from unfold.admin import ModelAdmin
 from .models import AppSettings
 
 
+# Write-only in the admin: see AppSettingsAdmin.get_form.
+SECRET_FIELDS = (
+    'whatsapp_api_token',
+    'dhl_api_secret',
+    'fedex_secret_key',
+    'aramex_password',
+    'bluedart_api_token',
+    'bluedart_license_key',
+    'razorpay_key_secret',
+    'razorpay_webhook_secret',
+    'supabase_service_role_key',
+)
+
+
 @admin.register(AppSettings)
 class AppSettingsAdmin(ModelAdmin):
     """
@@ -178,19 +192,30 @@ class AppSettingsAdmin(ModelAdmin):
         return redirect(f'/manage-rb-panel/notifications/appsettings/{obj.pk}/change/')
     
     def get_form(self, request, obj=None, **kwargs):
+        """Secrets are write-only: the saved value is never sent to the
+        browser (not even as a hidden or password-masked value), so it can't
+        leak via screen shares, screenshots or page source. A blank box keeps
+        the saved secret; typing a value replaces it."""
+        from unfold.widgets import UnfoldAdminPasswordWidget
+
         form = super().get_form(request, obj, **kwargs)
-        # Add password widget for sensitive fields
-        sensitive_fields = [
-            'whatsapp_api_token',
-            'dhl_api_secret',
-            'fedex_secret_key',
-            'aramex_password',
-            'bluedart_license_key',
-            'razorpay_key_secret',
-            'razorpay_webhook_secret',
-            'supabase_service_role_key',
-        ]
-        for field_name in sensitive_fields:
-            if field_name in form.base_fields:
-                form.base_fields[field_name].widget.attrs['type'] = 'password'
+        for name in SECRET_FIELDS:
+            field = form.base_fields.get(name)
+            if field is None:
+                continue
+            field.widget = UnfoldAdminPasswordWidget(render_value=False, attrs={'autocomplete': 'new-password'})
+            field.required = False
+            saved = bool(obj and getattr(obj, name))
+            field.help_text = ('✅ Saved (hidden). Leave blank to keep it; type a new value to replace it.'
+                               if saved else '⚪ Not set.')
+            # Blank means "unchanged", so it doesn't show up as an edit.
+            field.has_changed = lambda initial, data: bool(data)
         return form
+
+    def save_model(self, request, obj, form, change):
+        if change:
+            saved = AppSettings.objects.filter(pk=obj.pk).values(*SECRET_FIELDS).first() or {}
+            for name in SECRET_FIELDS:
+                if name in form.cleaned_data and not form.cleaned_data[name]:
+                    setattr(obj, name, saved.get(name, ''))
+        super().save_model(request, obj, form, change)
