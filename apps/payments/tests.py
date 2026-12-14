@@ -1522,3 +1522,50 @@ class SequenceNumberSafetyTests(TestCase):
         with patch('apps.payments.services._lock_sequence') as lock:
             Payment.objects.create(user=self.user, amount=Decimal('1.00'))
         self.assertTrue(any(str(self.user.pk) in c.args[0] for c in lock.call_args_list))
+
+
+class RefundUpdatesShipmentTests(TestCase):
+    """Fully refunding the payment that actually paid a shipment must mark
+    the shipment's payment_status 'refunded'. Refunding a REFUND REQUIRED
+    payment (it never paid the shipment) or a partial refund must not."""
+
+    def setUp(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from apps.payments.admin import PaymentAdmin
+        self.messages = []
+        self.pa = PaymentAdmin(Payment, site)
+        self.pa.message_user = lambda request, msg, *a, **k: self.messages.append(msg)
+        admin_user = User.objects.create(email='ops-refund@example.com', is_active=True, is_staff=True, is_superuser=True)
+        self.request = RequestFactory().post('/')
+        self.request.user = admin_user
+        self.user = User.objects.create(email='refund-ship@example.com', is_active=True)
+        Locker.objects.create(user=self.user)
+        self.shipment = Shipment.objects.create(
+            user=self.user, shipment_type='international', status='packing', payment_status='paid',
+            recipient_name='Jane', address_line1='1 St', city='X', state='Y',
+            postal_code='1', country='United States', shipping_cost=Decimal('1500.00'),
+        )
+
+    def _payment(self, **extra):
+        fields = dict(user=self.user, shipment=self.shipment, amount=Decimal('1500.00'), status='captured',
+                      refund_id='rfnd_x', refund_amount=Decimal('1500.00'))
+        fields.update(extra)
+        return Payment.objects.create(**fields)
+
+    def _refund(self, payment):
+        self.pa.mark_refunded(self.request, Payment.objects.filter(pk=payment.pk))
+        self.shipment.refresh_from_db()
+
+    def test_full_refund_of_paying_payment_marks_shipment_refunded(self):
+        self._refund(self._payment())
+        self.assertEqual(self.shipment.payment_status, 'refunded')
+        self.assertTrue(any(self.shipment.display_id in m and 'cancel' in m for m in self.messages))
+
+    def test_refunding_a_flagged_payment_leaves_shipment_paid(self):
+        self._refund(self._payment(failure_reason='REFUND REQUIRED: shipment already paid'))
+        self.assertEqual(self.shipment.payment_status, 'paid')
+
+    def test_partial_refund_leaves_shipment_paid(self):
+        self._refund(self._payment(refund_amount=Decimal('200.00')))
+        self.assertEqual(self.shipment.payment_status, 'paid')

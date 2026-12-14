@@ -168,6 +168,38 @@ class PaymentAdmin(ModelAdmin):
         if ids:
             _audit(request, 'Payment marked failed', '\n'.join(ids))
 
+    def _reverse_paid_state(self, request, payment):
+        """A FULL refund of a payment whose effects were applied (not a
+        REFUND REQUIRED one -- those never paid anything) means what it paid
+        for is no longer paid. Shipments are flipped to payment_status
+        'refunded' (status is left alone: a refund can be compensation for a
+        parcel already shipped/lost, so staff decide whether to cancel).
+        Other payment types are only warned about. Returns an audit note."""
+        from .views import _is_refund_flagged
+        if payment.status != 'refunded' or _is_refund_flagged(payment):
+            return ''
+        if payment.shipment_id:
+            from apps.shipments.models import Shipment
+            shipment = Shipment.objects.get(pk=payment.shipment_id)
+            if shipment.payment_status == 'paid':
+                shipment.payment_status = 'refunded'
+                shipment.save(update_fields=['payment_status', 'updated_at'])
+                self.message_user(
+                    request,
+                    f'Shipment {shipment.display_id} is now Refunded (status: {shipment.get_status_display()}). '
+                    f'If it should not ship, cancel it.',
+                    level='warning',
+                )
+                return f' shipment={shipment.display_id} payment_status paid->refunded'
+            return ''
+        self.message_user(
+            request,
+            f'{payment.display_id} ({payment.get_payment_type_display()}) was fully refunded but what it paid for '
+            f'(premium / TrunkAssist request / return) was NOT reversed. Update it manually if needed.',
+            level='warning',
+        )
+        return ' effects not reversed (non-shipment type)'
+
     @admin.action(description='↩️ Mark as Refunded (fill Refund ID + amount first)')
     def mark_refunded(self, request, queryset):
         """Closes out a refund done in the Razorpay dashboard. Needs refund_id
@@ -181,9 +213,10 @@ class PaymentAdmin(ModelAdmin):
             old = payment.status
             payment.status = 'refunded' if payment.refund_amount >= payment.amount else 'partially_refunded'
             payment.save(update_fields=['status', 'updated_at'])
+            note = self._reverse_paid_state(request, payment)
             _audit(request, 'Payment marked refunded',
                    f'{payment.display_id} {old}->{payment.status} refund={payment.refund_amount} '
-                   f'of {payment.amount} refund_id={payment.refund_id}')
+                   f'of {payment.amount} refund_id={payment.refund_id}{note}')
             done += 1
         self.message_user(request, f'{done} payment(s) marked refunded.')
         if skipped:
