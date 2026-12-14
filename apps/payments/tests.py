@@ -1302,3 +1302,66 @@ class RefundRequiredAdminFilterTests(TestCase):
         request = RequestFactory().get('/', {'refund_required': 'yes'})
         f = RefundRequiredFilter(request, {'refund_required': ['yes']}, Payment, PaymentAdmin(Payment, site))
         self.assertEqual(list(f.queryset(request, Payment.objects.all())), [flagged])
+
+
+class StorageChargeDoublePaymentTests(TestCase):
+    """Money #1: the same BatchCharge bundled into two orders and both paid
+    must be detected at capture -- the second payment is flagged for a
+    partial refund of exactly the duplicated storage amount."""
+
+    def setUp(self):
+        self.user = User.objects.create(email='storage-dup@example.com', is_active=True)
+        self.locker = Locker.objects.create(user=self.user, plan_type='free')
+        self.charge = _make_batch_charge(self.locker, amount=Decimal('500.00'), amount_standard=Decimal('500.00'))
+
+    def _payment(self, order_id):
+        return Payment.objects.create(
+            user=self.user, amount=Decimal('500.00'), payment_type='storage_batch',
+            payment_method='razorpay', status='captured', razorpay_order_id=order_id,
+            notes=json.dumps({'batch_charge_ids': [str(self.charge.pk)]}),
+        )
+
+    def test_second_payment_for_same_storage_is_flagged_with_amount(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        first, second = self._payment('order_st_1'), self._payment('order_st_2')
+
+        apply_payment_captured_side_effects(first)
+        apply_payment_captured_side_effects(second)
+
+        self.charge.refresh_from_db()
+        first.refresh_from_db()
+        second.refresh_from_db()
+        self.assertEqual(self.charge.status, 'paid')
+        self.assertEqual(self.charge.payment_id, first.pk)      # first payer keeps it
+        self.assertEqual(first.failure_reason, '')
+        self.assertIn('REFUND REQUIRED', second.failure_reason)
+        self.assertIn('500.00', second.failure_reason)          # exact amount to refund
+
+    def test_paying_a_waived_charge_is_flagged(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        BatchCharge.objects.filter(pk=self.charge.pk).update(status='waived')
+        payment = self._payment('order_st_waived')
+        apply_payment_captured_side_effects(payment)
+        payment.refresh_from_db()
+        self.assertIn('REFUND REQUIRED', payment.failure_reason)
+
+    def test_shipment_part_still_applied_when_only_storage_is_duplicate(self):
+        from apps.payments.views import apply_payment_captured_side_effects
+        BatchCharge.objects.filter(pk=self.charge.pk).update(status='paid')
+        shipment = Shipment.objects.create(
+            user=self.user, shipment_type='international', status='pending_payment',
+            recipient_name='Jane', address_line1='1 St', city='X', state='Y',
+            postal_code='1', country='United States', shipping_cost=Decimal('800.00'),
+        )
+        payment = Payment.objects.create(
+            user=self.user, shipment=shipment, amount=Decimal('1300.00'),
+            payment_method='razorpay', status='captured', razorpay_order_id='order_st_ship',
+            notes=json.dumps({'shipping_due': '800.00', 'consolidation_due': '0.00', 'addons_due': '0.00',
+                              'storage_due': '500.00', 'batch_charge_ids': [str(self.charge.pk)]}),
+        )
+        apply_payment_captured_side_effects(payment)
+        shipment.refresh_from_db()
+        payment.refresh_from_db()
+        self.assertEqual(shipment.payment_status, 'paid')       # shipping was genuinely paid
+        self.assertIn('REFUND REQUIRED', payment.failure_reason)
+        self.assertIn('500.00', payment.failure_reason)
