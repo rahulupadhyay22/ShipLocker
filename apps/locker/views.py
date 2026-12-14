@@ -174,6 +174,21 @@ class ParcelDetailView(LoginRequiredMixin, DetailView):
         return context
 
 
+def _apply_declaration(parcel, cleaned):
+    """Apply submitted declaration fields to parcel (in memory); return the
+    labels of required ones still empty. These feed the customs declaration:
+    the page marks them required, but that's only HTML -- enforce it here on
+    the resulting values (submitted now or already on file)."""
+    for field in ('item_name', 'item_price', 'category', 'customs_description'):
+        if cleaned[field] is not None:
+            setattr(parcel, field, cleaned[field])
+    return [label for field, label in (
+        ('item_name', 'Item name'),
+        ('category', 'Category'),
+        ('customs_description', 'Customs description'),
+    ) if not (getattr(parcel, field) or '').strip()]
+
+
 class ApproveParcelView(LoginRequiredMixin, View):
     """Handle parcel approval."""
 
@@ -193,11 +208,15 @@ class ApproveParcelView(LoginRequiredMixin, View):
         if parcel.status != 'action_required':
             messages.error(request, 'This parcel cannot be approved.')
             return redirect('locker:parcel_detail', pk=pk)
+        missing = _apply_declaration(parcel, cleaned)
+        if missing:  # before any upload: nothing to clean up
+            messages.error(request, f"Please fill in: {', '.join(missing)}")
+            return redirect('locker:parcel_detail', pk=pk)
 
         # Upload the invoice (up to 5 MB) BEFORE taking the row lock, so the
         # parcel isn't locked for the whole storage call. If approval is then
-        # refused below, the uploaded file is deleted again.
-        invoice_path = None
+        # refused under the lock, the uploaded file is deleted again.
+        invoice_path, upload_failed = None, False
         if cleaned['invoice']:
             try:
                 from .utils import upload_invoice
@@ -209,7 +228,7 @@ class ApproveParcelView(LoginRequiredMixin, View):
                 )
             except Exception:
                 logger.exception(f'Invoice upload failed for parcel {parcel.pk}')
-                messages.warning(request, 'Invoice upload failed. Parcel still approved.')
+                upload_failed = True
 
         def refuse(message):
             if invoice_path:
@@ -224,24 +243,7 @@ class ApproveParcelView(LoginRequiredMixin, View):
             )
             if parcel.status != 'action_required':  # changed while uploading
                 return refuse('This parcel cannot be approved.')
-
-            if cleaned['item_name'] is not None:
-                parcel.item_name = cleaned['item_name']
-            if cleaned['item_price'] is not None:
-                parcel.item_price = cleaned['item_price']
-            if cleaned['category'] is not None:
-                parcel.category = cleaned['category']
-            if cleaned['customs_description'] is not None:
-                parcel.customs_description = cleaned['customs_description']
-
-            # These feed the customs declaration. The page marks them
-            # required, but that's only HTML -- enforce it here, on the
-            # parcel's resulting values (submitted now or already on file).
-            missing = [label for field, label in (
-                ('item_name', 'Item name'),
-                ('category', 'Category'),
-                ('customs_description', 'Customs description'),
-            ) if not (getattr(parcel, field) or '').strip()]
+            missing = _apply_declaration(parcel, cleaned)  # re-check on the locked row
             if missing:
                 return refuse(f"Please fill in: {', '.join(missing)}")
 
@@ -251,6 +253,8 @@ class ApproveParcelView(LoginRequiredMixin, View):
             parcel.approved_at = timezone.now()
             parcel.save()
 
+        if upload_failed:
+            messages.warning(request, 'Invoice upload failed. Parcel still approved.')
         messages.success(request, f'Parcel {parcel.tracking_number} approved and ready to ship!')
         return redirect('locker:ready_to_ship')
 

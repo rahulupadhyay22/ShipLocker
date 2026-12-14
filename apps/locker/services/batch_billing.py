@@ -17,6 +17,7 @@ from decimal import Decimal
 from django.db import IntegrityError, transaction
 from django.utils import timezone as dj_timezone
 
+from apps.accounts.models import Locker
 from apps.locker.models import Batch, UserQuota
 
 logger = logging.getLogger('security')
@@ -425,6 +426,10 @@ def resolve_grace_period(locker, today, payment_succeeded):
     """After the 7-day grace window: either resume normal Paid billing, or
     execute the Paid->Free downgrade and recalculate every still-'pending'
     batch under Free-plan (20-day) terms, per Section 10's Fix #1."""
+    # Locker row first, then batches: the same order parcel intake uses
+    # (Parcel.save locks the locker, the post_save signal then locks batches).
+    # The reverse order could deadlock against an intake on Postgres.
+    list(Locker.objects.select_for_update().filter(pk=locker.pk).values_list('pk', flat=True))
     pending_batches = list(Batch.objects.filter(locker=locker, batch_status='pending').select_for_update())
 
     if payment_succeeded:

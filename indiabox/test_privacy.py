@@ -34,6 +34,17 @@ class LogRedactionTests(SimpleTestCase):
         self.assertEqual(out['exception']['values'][0]['value'], 'duplicate key (email)=(b***@x.org)')
         self.assertEqual(out['logentry']['message'], 'user b***@x.org')
 
+    def test_sentry_nested_request_body_frame_vars_and_breadcrumbs_scrubbed(self):
+        event = {
+            'request': {'data': {'email': 'bob@x.org', 'next': '/'}},
+            'exception': {'values': [{'stacktrace': {'frames': [{'vars': {'email': "'bob@x.org'", 'n': 3}}]}}]},
+            'breadcrumbs': {'values': [{'message': 'sent OTP to bob@x.org'}]},
+        }
+        out = repr(sentry_before_send(event, {}))
+        self.assertNotIn('bob@x.org', out)
+        self.assertIn('b***@x.org', out)
+        self.assertIn("'n': 3", out)  # non-strings untouched
+
 
 class TemplateContextTests(TestCase):
     def test_decrypted_settings_not_in_template_context(self):

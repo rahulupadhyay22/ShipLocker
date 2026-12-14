@@ -38,13 +38,19 @@ def install():
     logging.setLogRecordFactory(factory)
 
 
+def _mask(value):
+    """Mask emails in every string of a nested event (dicts, lists, tuples)."""
+    if isinstance(value, str):
+        return EMAIL_RE.sub(r'\1***@\2', value)
+    if isinstance(value, dict):
+        return {k: _mask(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_mask(v) for v in value]
+    return value
+
+
 def sentry_before_send(event, hint):
-    """Exception messages can carry emails too (e.g. a DB error quoting a row)."""
-    for exc in (event.get('exception') or {}).get('values') or []:
-        if isinstance(exc.get('value'), str):
-            exc['value'] = clean(exc['value'])
-    logentry = event.get('logentry') or {}
-    for key in ('message', 'formatted'):
-        if isinstance(logentry.get(key), str):
-            logentry[key] = clean(logentry[key])
-    return event
+    """Mask emails anywhere in the event: exception messages, log entries,
+    stack-frame local variables, request bodies, breadcrumbs. Sentry's own
+    scrubber keys off names like 'password', not email values."""
+    return _mask(event)

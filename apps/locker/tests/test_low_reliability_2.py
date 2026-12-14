@@ -62,16 +62,33 @@ class OneShipmentPerParcelTests(Base):
 
 
 class ApproveInvoiceTests(Base):
-    @patch('apps.accounts.services.delete_storage_file')
-    @patch('apps.locker.utils.upload_invoice', return_value='inv/x.pdf')
-    def test_refused_approval_deletes_the_uploaded_invoice(self, _upload, delete):
-        parcel = Parcel.objects.create(locker=self.locker, status='action_required', item_name='',
-                                       category='', customs_description='')
-        self.client.post(reverse('locker:approve_parcel', kwargs={'pk': parcel.pk}), {
+    def _post(self, parcel):
+        return self.client.post(reverse('locker:approve_parcel', kwargs={'pk': parcel.pk}), {
             'invoice': SimpleUploadedFile('inv.pdf', MINIMAL_PDF, content_type='application/pdf'),
         })
+
+    @patch('apps.locker.utils.upload_invoice', return_value='inv/x.pdf')
+    def test_missing_fields_refused_before_uploading(self, upload):
+        parcel = Parcel.objects.create(locker=self.locker, status='action_required', item_name='',
+                                       category='', customs_description='')
+        self._post(parcel)
         parcel.refresh_from_db()
-        self.assertEqual(parcel.status, 'action_required')  # missing required fields
+        self.assertEqual(parcel.status, 'action_required')
+        upload.assert_not_called()
+
+    @patch('apps.accounts.services.delete_storage_file')
+    @patch('apps.locker.utils.upload_invoice', return_value='inv/x.pdf')
+    def test_status_changed_during_upload_deletes_the_invoice(self, upload, delete):
+        parcel = Parcel.objects.create(locker=self.locker, status='action_required', item_name='Shoes',
+                                       category='clothing', customs_description='Shoes')
+
+        def upload_then_admin_acts(**kwargs):
+            Parcel.objects.filter(pk=parcel.pk).update(status='returned')  # meanwhile
+            return 'inv/x.pdf'
+        upload.side_effect = upload_then_admin_acts
+        self._post(parcel)
+        parcel.refresh_from_db()
+        self.assertEqual(parcel.status, 'returned')
         delete.assert_called_once_with('invoices', 'inv/x.pdf')
 
 
