@@ -60,8 +60,15 @@ class WhatsAppService:
             'parcel_action_required': self.settings.template_parcel_action_required,
             'shipment_created': self.settings.template_shipment_created,
             'shipment_updated': self.settings.template_shipment_updated,
+            # TrunkAssist: signals pass these default names; the admin-set
+            # names in AppSettings used to be ignored.
+            'personal_shop_executive_assigned': self.settings.template_personal_shop_executive_assigned,
+            'personal_shop_quotation_ready': self.settings.template_personal_shop_quotation_ready,
+            'personal_shop_needs_info': self.settings.template_personal_shop_needs_info,
+            'personal_shop_purchased': self.settings.template_personal_shop_purchased,
+            'personal_shop_added_to_trunk': self.settings.template_personal_shop_added_to_trunk,
         }
-        return template_map.get(event_type, event_type)
+        return template_map.get(event_type) or event_type
 
     def send_template_message(self, to_number, template_name, language_code='en_US', components=None):
         """

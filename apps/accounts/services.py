@@ -50,45 +50,12 @@ def get_supabase_client() -> Client:
     return create_client(url, key)
 
 
-def get_supabase_anon_client() -> Client:
-    """Get Supabase client with anon key (for frontend auth)."""
-    url = ''
-    key = ''
-    try:
-        from apps.notifications.models import AppSettings
-        app_settings = AppSettings.get_settings()
-        url = app_settings.supabase_url or ''
-        key = app_settings.supabase_anon_key or ''
-    except Exception:
-        pass
-    if not url:
-        url = settings.SUPABASE_URL
-    if not key:
-        key = settings.SUPABASE_ANON_KEY
-    return create_client(url, key)
-
-
 class SupabaseAuth:
     """Handle Supabase authentication operations."""
     
     def __init__(self):
         self.client = get_supabase_client()
     
-    def sign_up_with_email(self, email: str, password: str = None):
-        """Sign up user with email (passwordless or with password)."""
-        with _auth_breaker.call():
-            if password:
-                response = self.client.auth.sign_up({
-                    "email": email,
-                    "password": password
-                })
-            else:
-                # Send magic link
-                response = self.client.auth.sign_in_with_otp({
-                    "email": email
-                })
-        return response
-
     def sign_in_with_otp(self, email: str):
         """Send OTP to email for passwordless login."""
         with _auth_breaker.call():
@@ -135,16 +102,6 @@ class SupabaseAuth:
                 "code_verifier": code_verifier,
             })
 
-    def get_user(self, access_token: str):
-        """Get user from access token."""
-        with _auth_breaker.call():
-            return self.client.auth.get_user(access_token)
-
-    def sign_out(self, access_token: str):
-        """Sign out user."""
-        with _auth_breaker.call():
-            return self.client.auth.sign_out()
-
 
 class SupabaseStorage:
     """Handle Supabase storage operations."""
@@ -172,10 +129,6 @@ class SupabaseStorage:
                 file_data,
                 options
             )
-
-    def get_public_url(self, bucket_name: str, file_path: str):
-        """Get public URL for a file."""
-        return self.client.storage.from_(bucket_name).get_public_url(file_path)
 
     def get_signed_url(self, bucket_name: str, file_path: str, expires_in: int = 3600):
         """Get signed URL for private file access."""

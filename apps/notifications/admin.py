@@ -1,5 +1,5 @@
 from django.contrib import admin
-from django.utils.html import format_html
+from django.utils.html import format_html, format_html_join
 from unfold.admin import ModelAdmin
 from .models import AppSettings
 
@@ -165,16 +165,11 @@ class AppSettingsAdmin(ModelAdmin):
         supabase_configured = bool(obj.supabase_url and obj.supabase_service_role_key)
         integrations.append(('Supabase', supabase_configured, '☁️'))
         
-        chips = []
-        for name, enabled, icon in integrations:
-            css = 'chip-enabled' if enabled else 'chip-disabled'
-            dot = '🟢' if enabled else '⚪'
-            chips.append(f'<span class="integration-chip {css}">{icon} {dot} {name}</span>')
-        
-        return format_html(
-            '<div class="integration-status">{}</div>',
-            format_html(''.join(chips))
-        )
+        chips = format_html_join('', '<span class="integration-chip {}">{} {} {}</span>', (
+            ('chip-enabled' if enabled else 'chip-disabled', icon, '🟢' if enabled else '⚪', name)
+            for name, enabled, icon in integrations
+        ))
+        return format_html('<div class="integration-status">{}</div>', chips)
     integration_dashboard.short_description = 'Integration Status'
     
     def has_add_permission(self, request):

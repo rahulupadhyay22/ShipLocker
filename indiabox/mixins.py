@@ -1,7 +1,7 @@
 """Security mixins for IndiaBox views."""
 
 import logging
-from django.core.exceptions import PermissionDenied
+from indiabox.client_ip import get_client_ip
 from django.http import Http404
 
 security_logger = logging.getLogger('security')
@@ -26,44 +26,12 @@ class UserOwnershipMixin:
         """Filter queryset to only include user's own objects."""
         queryset = super().get_queryset()
         
-        # Build the filter based on owner_field
-        if '__' in self.owner_field:
-            # Handle related field like 'locker__user'
-            filter_kwargs = {self.owner_field: self.request.user}
-        else:
-            filter_kwargs = {self.owner_field: self.request.user}
-        
-        return queryset.filter(**filter_kwargs)
-    
-    def get_object(self, queryset=None):
-        """Get object and verify ownership."""
-        obj = super().get_object(queryset)
-        
-        # Additional verification for security logging
-        if not self._verify_ownership(obj):
-            security_logger.warning(
-                f"Unauthorized access attempt: User {self.request.user.email} "
-                f"tried to access {obj.__class__.__name__} {obj.pk}"
-            )
-            raise PermissionDenied("You don't have permission to access this resource.")
-        
-        return obj
-    
-    def _verify_ownership(self, obj):
-        """Verify that the current user owns the object."""
-        # Navigate through related fields if needed
-        fields = self.owner_field.split('__')
-        current = obj
-        
-        for field in fields[:-1]:
-            current = getattr(current, field, None)
-            if current is None:
-                return False
-        
-        owner = getattr(current, fields[-1], None)
-        return owner == self.request.user
+        # Objects the user doesn't own are filtered out here, so get_object()
+        # 404s on them -- no separate 403 check is needed (it could never run).
+        return queryset.filter(**{self.owner_field: self.request.user})
 
 
+    
 class LockerOwnershipMixin:
     """
     Specialized mixin for objects owned through user's locker.
@@ -113,15 +81,11 @@ class SecureActionMixin:
         if request.method == 'POST':
             security_logger.info(
                 f"Secure action: {self.__class__.__name__} by {request.user.email} "
-                f"from {self._get_client_ip(request)}"
+                f"from {get_client_ip(request)}"
             )
         
         return response
     
-    def _get_client_ip(self, request):
-        """Get client IP address."""
-        from indiabox.client_ip import get_client_ip
-        return get_client_ip(request)
 
 
 class ObjectOwnershipRequiredMixin:
@@ -134,10 +98,10 @@ class ObjectOwnershipRequiredMixin:
     
     def get_object(self, queryset=None):
         """Get object - raises 404 if not owned by user."""
-        try:
-            obj = super().get_object(queryset)
-        except Exception:
-            raise Http404("Object not found")
+        # super() already raises Http404 for a missing object. Anything else
+        # (e.g. the database being down) must surface as a 500, not be
+        # disguised as "not found".
+        obj = super().get_object(queryset)
         
         if not self._user_owns_object(obj):
             # Log the attempt

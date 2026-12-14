@@ -6,6 +6,8 @@ from django.core.cache import cache
 from django.http import HttpResponseForbidden
 from django.utils import timezone
 
+from indiabox.client_ip import get_client_ip
+
 security_logger = logging.getLogger('security')
 
 
@@ -49,7 +51,7 @@ class RateLimitMiddleware:
                 if request.path.startswith(path):
                     if not self._check(request, path, category):
                         security_logger.warning(
-                            f"Rate limit exceeded: {self._get_client_ip(request)} on {path} ({category})"
+                            f"Rate limit exceeded: {get_client_ip(request)} on {path} ({category})"
                         )
                         return HttpResponseForbidden(
                             '<h1>Too Many Requests</h1>'
@@ -59,14 +61,10 @@ class RateLimitMiddleware:
 
         return self.get_response(request)
 
-    def _get_client_ip(self, request):
-        """Get client IP address."""
-        from indiabox.client_ip import get_client_ip
-        return get_client_ip(request)
 
     def _check(self, request, path, category):
         limits = settings.RATE_LIMIT_SETTINGS[category]
-        ip = self._get_client_ip(request)
+        ip = get_client_ip(request)
 
         return self._check_one(f"rl:{category}:{path}:ip:{ip}", limits)
 
@@ -214,7 +212,7 @@ class LoginAttemptMiddleware:
         
         # Log login attempts
         if request.path == '/accounts/login/' and request.method == 'POST':
-            ip = self._get_client_ip(request)
+            ip = get_client_ip(request)
             email = request.POST.get('email', 'unknown')
             
             if response.status_code == 302:  # Redirect = success (to OTP page)
@@ -226,7 +224,7 @@ class LoginAttemptMiddleware:
         
         # Log OTP verification
         if request.path == '/accounts/verify-otp/' and request.method == 'POST':
-            ip = self._get_client_ip(request)
+            ip = get_client_ip(request)
             
             if response.status_code == 302 and 'dashboard' in response.url:
                 security_logger.info(f"Successful OTP verification from {ip}")
@@ -235,9 +233,6 @@ class LoginAttemptMiddleware:
         
         return response
     
-    def _get_client_ip(self, request):
-        from indiabox.client_ip import get_client_ip
-        return get_client_ip(request)
     
     def _record_failed_attempt(self, ip, email):
         cache_key = f"failed_login:{ip}:{email}"
@@ -245,8 +240,11 @@ class LoginAttemptMiddleware:
         cache.set(cache_key, attempts + 1, self.LOCKOUT_DURATION)
         
         if attempts + 1 >= self.MAX_FAILED_ATTEMPTS:
+            # Alert only: this counter doesn't block anything. Blocking is
+            # RateLimitMiddleware's job (and the OTP throttle's).
             security_logger.critical(
-                f"Account lockout triggered: {email} from {ip} - {attempts + 1} failed attempts"
+                f"Repeated failed logins (alert only, not locked out): {email} from {ip} - "
+                f"{attempts + 1} failed attempts in {self.LOCKOUT_DURATION // 60} min"
             )
     
     def _clear_failed_attempts(self, ip, email):

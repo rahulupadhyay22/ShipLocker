@@ -12,6 +12,7 @@ from django.template.loader import render_to_string
 from django.utils import timezone
 import logging
 
+from indiabox.client_ip import get_client_ip
 from indiabox.mixins import ObjectOwnershipRequiredMixin, SecureActionMixin
 from .models import User, Locker, SavedAddress, ConsentRecord, ensure_locker
 from .forms import SavedAddressForm
@@ -24,10 +25,6 @@ from .services import (
     calculate_premium_savings_trend,
     windowed_savings_pct,
 )
-
-
-def _client_ip(request):
-    return SecureActionMixin()._get_client_ip(request)
 
 
 def _record_signup_consent(request, user):
@@ -89,7 +86,7 @@ class LoginView(View):
         # (even one an attacker triggered) is in the real owner's inbox.
         blocked = otp_throttle.send_blocked(email)
         if blocked:
-            logger.warning(f'OTP send throttled ({blocked}) for {email} from {_client_ip(request)}')
+            logger.warning(f'OTP send throttled ({blocked}) for {email} from {get_client_ip(request)}')
             self._start_otp_session(request, email)
             if blocked == otp_throttle.COOLDOWN:
                 messages.info(request, f'We sent a code to {email} less than a minute ago. '
@@ -122,7 +119,7 @@ class LoginView(View):
         # Consent is only turned into a ConsentRecord if this OTP verify
         # actually creates a new User — see _record_signup_consent.
         request.session['signup_consent_given'] = True
-        request.session['signup_consent_ip'] = _client_ip(request)
+        request.session['signup_consent_ip'] = get_client_ip(request)
 
 
 class GoogleLoginView(View):
@@ -155,7 +152,7 @@ class GoogleLoginView(View):
             # it rides in the Django session (mirrors the OTP session token below).
             request.session['google_code_verifier'] = code_verifier
             request.session['signup_consent_given'] = True
-            request.session['signup_consent_ip'] = _client_ip(request)
+            request.session['signup_consent_ip'] = get_client_ip(request)
             return redirect(oauth_url)
         except Exception:
             logger.exception('Google login failed')
@@ -296,7 +293,7 @@ class VerifyOTPView(View):
                 left = otp_throttle.record_wrong_code(email)
                 if left == 0:
                     logger.warning(f'OTP cancelled after too many wrong attempts for {email} '
-                                   f'(last from {_client_ip(request)})')
+                                   f'(last from {get_client_ip(request)})')
                     messages.error(request, 'Too many wrong attempts, so this code has been cancelled '
                                             'for your security. Please request a new code.')
                     return redirect('accounts:login')
@@ -555,7 +552,7 @@ class AccountDeletionRequestView(LoginRequiredMixin, View):
 
         request.user.deletion_requested_at = timezone.now()
         request.user.save(update_fields=['deletion_requested_at'])
-        logger.info(f"Secure action: AccountDeletionRequestView by {request.user.email} from {_client_ip(request)}")
+        logger.info(f"Secure action: AccountDeletionRequestView by {request.user.email} from {get_client_ip(request)}")
 
         try:
             delete_user_account(request.user)
