@@ -520,8 +520,14 @@ class MarkSearchingOrWorkStartedActionTests(TestCase):
             _admin_request(user), PersonalShopRequest.objects.filter(pk=self.req.pk)
         )
 
+    def _pre_quote(self):
+        # Ordinary "searching" only moves pre-quotation requests (setUp's 'paid'
+        # is for the work-started branch).
+        PersonalShopRequest.objects.filter(pk=self.req.pk).update(status='reviewing')
+
     def test_ordinary_request_gets_marked_searching(self):
         # No active_quotation at all — the common case, any of the 6 request types.
+        self._pre_quote()
         self._run(self.staff_no_perm)
         self.req.refresh_from_db()
         self.assertEqual(self.req.status, 'searching')
@@ -548,13 +554,21 @@ class MarkSearchingOrWorkStartedActionTests(TestCase):
 
     def test_purchase_type_quotation_falls_through_to_searching(self):
         self._quotation(quotation_type='purchase')
+        self._pre_quote()
         self._run(self.staff_with_perm)
         self.req.refresh_from_db()
         self.assertIsNone(self.req.work_started_at)
         self.assertEqual(self.req.status, 'searching')
 
+    def test_paid_request_is_not_moved_back_to_searching(self):
+        self._quotation(quotation_type='purchase')
+        self._run(self.staff_with_perm)
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.status, 'paid')
+
     def test_unapproved_quotation_falls_through_to_searching(self):
         self._quotation(status='pending')
+        self._pre_quote()
         self._run(self.staff_with_perm)
         self.req.refresh_from_db()
         self.assertIsNone(self.req.work_started_at)

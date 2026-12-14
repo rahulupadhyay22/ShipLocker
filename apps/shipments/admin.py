@@ -268,29 +268,45 @@ class ShipmentAdmin(ModelAdmin):
             )
         return payable
 
+    def _advance(self, request, queryset, new_status, from_statuses, stamp_field=None):
+        """Move paid shipments in one of from_statuses to new_status; skip
+        (and report) the rest, so a bulk click can't move a delivered or
+        cancelled shipment backwards or skip steps."""
+        from django.utils import timezone
+        moved = skipped = 0
+        for shipment in self._skip_unpaid(request, queryset):
+            if shipment.status not in from_statuses:
+                skipped += 1
+                continue
+            shipment.status = new_status
+            fields = ['status', 'updated_at']
+            if stamp_field:
+                setattr(shipment, stamp_field, timezone.now())
+                fields.append(stamp_field)
+            shipment.save(update_fields=fields)
+            moved += 1
+        label = dict(Shipment.STATUS_CHOICES)[new_status]
+        if moved:
+            self.message_user(request, f'{moved} shipment(s) marked {label}.')
+        if skipped:
+            allowed = ', '.join(dict(Shipment.STATUS_CHOICES)[s] for s in from_statuses)
+            self.message_user(
+                request, f'{skipped} shipment(s) skipped — only {allowed} can be marked {label}.',
+                level='warning',
+            )
+
     @admin.action(description='📦 Mark as Packing')
     def mark_packing(self, request, queryset):
-        for shipment in self._skip_unpaid(request, queryset):
-            shipment.status = 'packing'
-            shipment.save(update_fields=['status', 'updated_at'])
+        self._advance(request, queryset, 'packing', ('pending_payment',))
 
     @admin.action(description='🚀 Mark as Dispatched')
     def mark_dispatched(self, request, queryset):
-        from django.utils import timezone
-        now = timezone.now()
-        for shipment in self._skip_unpaid(request, queryset):
-            shipment.status = 'dispatched'
-            shipment.dispatched_at = now
-            shipment.save(update_fields=['status', 'dispatched_at', 'updated_at'])
+        self._advance(request, queryset, 'dispatched', ('pending_payment', 'packing'), 'dispatched_at')
 
     @admin.action(description='✅ Mark as Delivered')
     def mark_delivered(self, request, queryset):
-        from django.utils import timezone
-        now = timezone.now()
-        for shipment in self._skip_unpaid(request, queryset):
-            shipment.status = 'delivered'
-            shipment.delivered_at = now
-            shipment.save(update_fields=['status', 'delivered_at', 'updated_at'])
+        self._advance(request, queryset, 'delivered',
+                      ('dispatched', 'in_transit', 'customs', 'out_for_delivery'), 'delivered_at')
 
     @admin.action(description='🧾 Generate Invoice')
     def generate_invoice(self, request, queryset):
