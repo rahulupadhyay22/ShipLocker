@@ -283,13 +283,22 @@ LOGIN_REDIRECT_URL = '/dashboard/'
 TWO_FACTOR_PATCH_ADMIN = False
 
 # Rate limiting: per-category thresholds, all overridable via env.
-# auth = login/OTP (per-IP AND per-account, exponential backoff on repeat abuse)
+# auth = login/OTP send (per-IP, exponential backoff on repeat abuse; per-email OTP limits: apps/accounts/otp_throttle.py)
 # public = unauthenticated read/calculator endpoints (fixed window, per-IP)
 # authenticated = logged-in user actions (fixed window, per-IP, looser)
 RATE_LIMIT_SETTINGS = {
     'auth': {
         'max_attempts': int(os.getenv('RATE_LIMIT_AUTH_MAX_ATTEMPTS', '5')),
         'window': int(os.getenv('RATE_LIMIT_AUTH_WINDOW', '300')),
+        'backoff_base': int(os.getenv('RATE_LIMIT_AUTH_BACKOFF_BASE', '60')),
+        'backoff_max': int(os.getenv('RATE_LIMIT_AUTH_BACKOFF_MAX', '3600')),
+    },
+    # Per-IP on the code-entry page. Higher than 'auth' so someone whose
+    # code was cancelled after 5 wrong tries (apps/accounts/otp_throttle.py)
+    # can request a new one and enter it without hitting the IP block.
+    'otp_verify': {
+        'max_attempts': int(os.getenv('RATE_LIMIT_OTP_VERIFY_MAX_ATTEMPTS', '10')),
+        'window': int(os.getenv('RATE_LIMIT_OTP_VERIFY_WINDOW', '300')),
         'backoff_base': int(os.getenv('RATE_LIMIT_AUTH_BACKOFF_BASE', '60')),
         'backoff_max': int(os.getenv('RATE_LIMIT_AUTH_BACKOFF_MAX', '3600')),
     },

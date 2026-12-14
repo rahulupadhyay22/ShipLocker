@@ -80,25 +80,47 @@ class LoginView(View):
             messages.error(request, str(e))
             return render(request, self.template_name)
 
+        from . import otp_throttle
+
+        # Per-email send limits never lock anyone out: when hit, no new code
+        # is sent but the user still goes to the code page -- any recent code
+        # (even one an attacker triggered) is in the real owner's inbox.
+        blocked = otp_throttle.send_blocked(email)
+        if blocked:
+            logger.warning(f'OTP send throttled ({blocked}) for {email} from {_client_ip(request)}')
+            self._start_otp_session(request, email)
+            if blocked == otp_throttle.COOLDOWN:
+                messages.info(request, f'We sent a code to {email} less than a minute ago. '
+                                       f'Enter it below, or wait a minute to request a new one.')
+            else:
+                messages.warning(request, f'We have sent several codes to {email} recently. '
+                                          f'Enter the latest code from your inbox, or try again later.')
+            return redirect('accounts:verify_otp')
+
         # Send OTP via Supabase
         try:
             auth = SupabaseAuth()
             auth.sign_in_with_otp(email)
-            request.session['pending_email'] = email
-            # H5: Generate a session-bound token for OTP verification
-            import secrets
-            otp_session_token = secrets.token_urlsafe(32)
-            request.session['otp_session_token'] = otp_session_token
-            # Consent is only turned into a ConsentRecord if this OTP verify
-            # actually creates a new User — see _record_signup_consent.
-            request.session['signup_consent_given'] = True
-            request.session['signup_consent_ip'] = _client_ip(request)
+            otp_throttle.record_send(email)
+            self._start_otp_session(request, email)
             messages.success(request, f'OTP sent to {email}. Please check your inbox.')
             return redirect('accounts:verify_otp')
         except Exception:
             logger.exception(f'OTP send failed for {email}')
             messages.error(request, 'Failed to send OTP. Please try again in a moment.')
             return render(request, self.template_name)
+
+
+    @staticmethod
+    def _start_otp_session(request, email):
+        import secrets
+        request.session['pending_email'] = email
+        # H5: Generate a session-bound token for OTP verification
+        request.session['otp_session_token'] = secrets.token_urlsafe(32)
+        # Consent is only turned into a ConsentRecord if this OTP verify
+        # actually creates a new User — see _record_signup_consent.
+        request.session['signup_consent_given'] = True
+        request.session['signup_consent_ip'] = _client_ip(request)
 
 
 class GoogleLoginView(View):
@@ -216,6 +238,12 @@ class VerifyOTPView(View):
             messages.error(request, 'Session expired. Please request a new OTP.')
             return redirect('accounts:login')
 
+        from . import otp_throttle
+        if otp_throttle.code_cancelled(email):
+            messages.error(request, 'Too many wrong attempts, so this code has been cancelled '
+                                    'for your security. Please request a new code.')
+            return redirect('accounts:login')
+
         try:
             auth = SupabaseAuth()
             result = auth.verify_otp(email, otp)
@@ -238,6 +266,7 @@ class VerifyOTPView(View):
                 user.save()
             
             # Login user
+            otp_throttle.clear_after_login(email)
             login(request, user)
             # Clean up session tokens
             request.session.pop('pending_email', None)
@@ -246,9 +275,21 @@ class VerifyOTPView(View):
             messages.success(request, 'Welcome back!' if not created else 'Account created successfully!')
             return redirect('accounts:dashboard')
             
-        except Exception:
+        except Exception as exc:
+            from .services import _is_client_error
             logger.exception(f'OTP verification failed for {email}')
-            messages.error(request, 'Invalid or expired OTP. Please try again.')
+            if _is_client_error(exc):  # a wrong/expired code, not a Supabase outage
+                left = otp_throttle.record_wrong_code(email)
+                if left == 0:
+                    logger.warning(f'OTP cancelled after too many wrong attempts for {email} '
+                                   f'(last from {_client_ip(request)})')
+                    messages.error(request, 'Too many wrong attempts, so this code has been cancelled '
+                                            'for your security. Please request a new code.')
+                    return redirect('accounts:login')
+                messages.error(request, f'Invalid or expired OTP. {left} attempt'
+                                        f'{"" if left == 1 else "s"} left for this code.')
+            else:
+                messages.error(request, 'Invalid or expired OTP. Please try again.')
             return render(request, self.template_name, {
                 'email': email,
                 'otp_session_token': stored_token,
