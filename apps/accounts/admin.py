@@ -130,15 +130,27 @@ class KYCDocumentAdmin(ModelAdmin):
     def status_badge(self, obj):
         return obj.status
     
+    def _review(self, request, queryset, new_status):
+        """Decide pending documents only: a bulk click must not silently flip
+        a document someone already approved or rejected. Records who decided."""
+        from django.utils import timezone
+        pending = queryset.filter(status='pending')
+        skipped = queryset.count() - pending.count()
+        done = pending.update(status=new_status, reviewed_at=timezone.now(), reviewed_by=request.user)
+        self.message_user(request, f'{done} document(s) {new_status}.')
+        if skipped:
+            self.message_user(
+                request, f'{skipped} document(s) skipped — already reviewed. Open one to change its decision.',
+                level='warning',
+            )
+
     @admin.action(description='✅ Approve selected documents')
     def approve_documents(self, request, queryset):
-        from django.utils import timezone
-        queryset.update(status='approved', reviewed_at=timezone.now())
+        self._review(request, queryset, 'approved')
     
     @admin.action(description='❌ Reject selected documents')
     def reject_documents(self, request, queryset):
-        from django.utils import timezone
-        queryset.update(status='rejected', reviewed_at=timezone.now())
+        self._review(request, queryset, 'rejected')
 
 
 @admin.register(SavedAddress)

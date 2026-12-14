@@ -39,21 +39,10 @@ def generate_shipment_id(user):
     except:
         locker_id = f"U{str(user.id)[:6].upper()}"
     
+    from apps.locker.models import max_display_seq
     with transaction.atomic():
-        last = (
-            Shipment.objects
-            .select_for_update()
-            .filter(user=user)
-            .order_by('-created_at')
-            .first()
-        )
-        if last and last.display_id:
-            try:
-                num = int(last.display_id.rsplit('-S', 1)[1]) + 1
-            except (ValueError, IndexError):
-                num = Shipment.objects.filter(user=user).count() + 1
-        else:
-            num = 1
+        ids = Shipment.objects.select_for_update().filter(user=user).values_list('display_id', flat=True)
+        num = max_display_seq(ids, '-S') + 1
     return f"{locker_id}-S{num:03d}"
 
 

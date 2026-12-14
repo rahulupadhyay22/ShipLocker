@@ -3,26 +3,27 @@ from django.db import models, transaction
 from apps.accounts.models import Locker, User
 
 
+def max_display_seq(display_ids, sep):
+    """Highest sequence number among display_ids like 'CT-X-P012' (sep='-P');
+    0 if none. The highest used, not the newest row's: backfill_display_ids
+    gives old rows numbers above newer ones, and "newest + 1" then collides
+    with them forever."""
+    max_num = 0
+    for display_id in display_ids:
+        try:
+            max_num = max(max_num, int(display_id.rsplit(sep, 1)[1]))
+        except (AttributeError, ValueError, IndexError):
+            continue
+    return max_num
+
+
 def generate_parcel_id(locker):
     """Generate sequential parcel ID: RB-12345-P001 (race-condition safe)."""
     from apps.locker.models import Parcel
-    locker_id = locker.locker_id
     with transaction.atomic():
-        last = (
-            Parcel.objects
-            .select_for_update()
-            .filter(locker=locker)
-            .order_by('-created_at')
-            .first()
-        )
-        if last and last.display_id:
-            try:
-                num = int(last.display_id.rsplit('-P', 1)[1]) + 1
-            except (ValueError, IndexError):
-                num = Parcel.objects.filter(locker=locker).count() + 1
-        else:
-            num = 1
-    return f"{locker_id}-P{num:03d}"
+        ids = Parcel.objects.select_for_update().filter(locker=locker).values_list('display_id', flat=True)
+        num = max_display_seq(ids, '-P') + 1
+    return f"{locker.locker_id}-P{num:03d}"
 
 
 def generate_parcel_image_id(parcel):

@@ -10,6 +10,26 @@ from .dhl_service import DHLService, TrackingResult
 from .bluedart_service import BlueDartService
 
 
+# Carrier-driven progress. customs and in_transit share a rank (a parcel can
+# clear customs and travel on); delivered/returned are final.
+CARRIER_STATUS_RANK = {
+    'packing': 0, 'dispatched': 1, 'in_transit': 2, 'customs': 2,
+    'out_for_delivery': 3, 'delivered': 4, 'returned': 4,
+}
+
+
+def should_apply_carrier_status(current: str, new: str) -> bool:
+    """True if a carrier-reported status may replace the shipment's current
+    one: never backwards (stale/out-of-order scans), never out of a final
+    state, never onto a shipment outside the carrier flow (draft, unpaid,
+    cancelled)."""
+    if not new or new == current or new not in CARRIER_STATUS_RANK:
+        return False
+    if current not in CARRIER_STATUS_RANK or current in ('delivered', 'returned'):
+        return False
+    return CARRIER_STATUS_RANK[new] >= CARRIER_STATUS_RANK[current]
+
+
 class CarrierFactory:
     """Factory to get the appropriate carrier service."""
     

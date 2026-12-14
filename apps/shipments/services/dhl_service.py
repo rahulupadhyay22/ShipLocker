@@ -62,13 +62,16 @@ class DHLService:
         # Out for Delivery
         'out for delivery': 'out_for_delivery',
         'with delivery courier': 'out_for_delivery',
+        # Failed attempts: before 'delivered' (substring match, see _map_status)
+        'undelivered': 'out_for_delivery',
+        'not delivered': 'out_for_delivery',
+        'delivery attempt': 'out_for_delivery',
         
         # Delivered
         'delivered': 'delivered',
         'shipment delivered': 'delivered',
         
-        # Failed/Returned
-        'delivery attempt': 'out_for_delivery',
+        # Returned
         'returned': 'returned',
         'return': 'returned',
     }
@@ -102,8 +105,9 @@ class DHLService:
             if key in status_lower:
                 return value
         
-        # Default to in_transit if unknown
-        return 'in_transit'
+        # Unknown wording: report no status (keep the current one) rather
+        # than guess in_transit, which could move a shipment backwards.
+        return ''
     
     def track(self, tracking_number: str) -> TrackingResult:
         """

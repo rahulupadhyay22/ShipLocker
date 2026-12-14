@@ -159,12 +159,30 @@ class PersonalShopRequestAdmin(ModelAdmin):
     customer_name.short_description = 'Customer'
     customer_name.admin_order_field = 'locker__user__full_name'
 
+    # Pre-quotation statuses: the only ones these bulk actions may move.
+    _PRE_QUOTE = ('submitted', 'reviewing', 'executive_assigned', 'searching', 'needs_info')
+
+    def _set_status(self, request, queryset, new_status, from_statuses, **extra):
+        """Per-object save (not queryset.update) so the customer's WhatsApp
+        notification fires; rows outside from_statuses are skipped and reported."""
+        eligible = list(queryset.filter(status__in=from_statuses))
+        for obj in eligible:
+            obj.status = new_status
+            for field, value in extra.items():
+                setattr(obj, field, value)
+            obj.save()
+        skipped = queryset.count() - len(eligible)
+        label = dict(PersonalShopRequest.STATUS_CHOICES)[new_status]
+        if eligible:
+            self.message_user(request, f'{len(eligible)} request(s) marked {label}.')
+        if skipped:
+            self.message_user(request, f'{skipped} request(s) skipped — not in a status that can move to {label}.',
+                              level='warning')
+
     @admin.action(description='🙋 Assign to me')
     def assign_to_me(self, request, queryset):
-        queryset.filter(status__in=['submitted', 'reviewing']).update(
-            assigned_executive=request.user, status='executive_assigned',
-            executive_assigned_at=timezone.now(),
-        )
+        self._set_status(request, queryset, 'executive_assigned', ('submitted', 'reviewing'),
+                         assigned_executive=request.user)
 
     @admin.action(description='🔍 Mark as Searching / Work Started')
     def mark_searching(self, request, queryset):
@@ -201,13 +219,12 @@ class PersonalShopRequestAdmin(ModelAdmin):
                 )
 
         remaining = queryset.exclude(pk__in=advanced_ids)
-        updated = remaining.update(status='searching', searching_started_at=timezone.now())
-        if updated:
-            self.message_user(request, f"Marked {updated} request(s) as searching.")
+        self._set_status(request, remaining, 'searching',
+                         ('submitted', 'reviewing', 'executive_assigned', 'needs_info'))
 
     @admin.action(description='⚠️ Mark as Needs Info')
     def mark_needs_info(self, request, queryset):
-        queryset.update(status='needs_info')
+        self._set_status(request, queryset, 'needs_info', self._PRE_QUOTE)
 
     @admin.action(description='📦 Mark Delivered to Warehouse')
     def mark_delivered_to_warehouse(self, request, queryset):

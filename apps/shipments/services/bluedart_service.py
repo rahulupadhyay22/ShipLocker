@@ -37,17 +37,19 @@ class BlueDartService:
         'departed hub': 'in_transit',
         'received at destination': 'in_transit',
         
-        # Out for Delivery
+        # Out for Delivery. Failed-attempt wording must come before
+        # 'delivered': matching is by substring and "undelivered" contains it.
         'out for delivery': 'out_for_delivery',
         'with delivery agent': 'out_for_delivery',
+        'undelivered': 'out_for_delivery',
+        'not delivered': 'out_for_delivery',
+        'delivery attempted': 'out_for_delivery',
         
         # Delivered
         'delivered': 'delivered',
         'shipment delivered': 'delivered',
         
         # Issues
-        'undelivered': 'out_for_delivery',
-        'delivery attempted': 'out_for_delivery',
         'rto initiated': 'returned',
         'returned': 'returned',
         'returned to origin': 'returned',
@@ -88,8 +90,9 @@ class BlueDartService:
             if key in status_lower:
                 return value
         
-        # Default to in_transit if unknown
-        return 'in_transit'
+        # Unknown wording: report no status (keep the current one) rather
+        # than guess in_transit, which could move a shipment backwards.
+        return ''
     
     def track(self, tracking_number: str) -> TrackingResult:
         """
