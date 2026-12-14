@@ -4,7 +4,6 @@ WhatsApp Notification Signals
 Automatically sends WhatsApp messages when key events occur.
 """
 import logging
-from django.core.cache import cache
 from django.db import transaction
 from django.db.models.signals import post_save, pre_save
 from django.dispatch import receiver
@@ -62,19 +61,18 @@ def _send_now(user, template_name, components):
 
 
 # ============================================================================
-# PARCEL SIGNALS — uses Django cache instead of module-level dict (M9 fix)
+# PARCEL SIGNALS — old status kept on the instance (see cache_*_status)
 # ============================================================================
 
 
 @receiver(pre_save, sender='locker.Parcel')
 def cache_parcel_status(sender, instance, **kwargs):
-    """Cache the old status before save to detect changes."""
-    if instance.pk:
-        try:
-            old_instance = sender.objects.get(pk=instance.pk)
-            cache.set(f'parcel_old_status:{instance.pk}', old_instance.status, timeout=60)
-        except sender.DoesNotExist:
-            pass
+    """Remember the stored status on the instance (not in Redis: a cache
+    blip used to fail the whole save; not keyed by pk in shared state)."""
+    instance._notify_old_status = (
+        sender.objects.filter(pk=instance.pk).values_list('status', flat=True).first()
+        if instance.pk else None
+    )
 
 
 @receiver(post_save, sender='locker.Parcel')
@@ -84,8 +82,7 @@ def notify_parcel_events(sender, instance, created, **kwargs):
     1. Parcel Added (new parcel created)
     2. Parcel Action Required (needs user review)
     """
-    old_status = cache.get(f'parcel_old_status:{instance.pk}')
-    cache.delete(f'parcel_old_status:{instance.pk}')
+    old_status = getattr(instance, '_notify_old_status', None)
     user = instance.locker.user
     parcel_name = instance.item_name or "Your package"
     parcel_id = instance.display_id or str(instance.id)[:8]
@@ -122,19 +119,18 @@ def notify_parcel_events(sender, instance, created, **kwargs):
 
 
 # ============================================================================
-# SHIPMENT SIGNALS — uses Django cache instead of module-level dict (M9 fix)
+# SHIPMENT SIGNALS — old status kept on the instance (see cache_*_status)
 # ============================================================================
 
 
 @receiver(pre_save, sender='shipments.Shipment')
 def cache_shipment_status(sender, instance, **kwargs):
-    """Cache the old status before save to detect changes."""
-    if instance.pk:
-        try:
-            old_instance = sender.objects.get(pk=instance.pk)
-            cache.set(f'shipment_old_status:{instance.pk}', old_instance.status, timeout=60)
-        except sender.DoesNotExist:
-            pass
+    """Remember the stored status on the instance (not in Redis: a cache
+    blip used to fail the whole save; not keyed by pk in shared state)."""
+    instance._notify_old_status = (
+        sender.objects.filter(pk=instance.pk).values_list('status', flat=True).first()
+        if instance.pk else None
+    )
 
 
 @receiver(post_save, sender='shipments.Shipment')
@@ -144,8 +140,7 @@ def notify_shipment_events(sender, instance, created, **kwargs):
     1. Shipment Created (new shipment request)
     2. Shipment Updated (status changed)
     """
-    old_status = cache.get(f'shipment_old_status:{instance.pk}')
-    cache.delete(f'shipment_old_status:{instance.pk}')
+    old_status = getattr(instance, '_notify_old_status', None)
     user = instance.user
     shipment_id = instance.display_id or str(instance.id)[:8]
     tracking = instance.tracking_number or "Pending"
@@ -195,20 +190,18 @@ PERSONAL_SHOP_STATUS_TEMPLATES = {
 
 @receiver(pre_save, sender='personal_shop.PersonalShopRequest')
 def cache_personal_shop_request_status(sender, instance, **kwargs):
-    """Cache the old status before save to detect changes."""
-    if instance.pk:
-        try:
-            old_instance = sender.objects.get(pk=instance.pk)
-            cache.set(f'pshop_old_status:{instance.pk}', old_instance.status, timeout=60)
-        except sender.DoesNotExist:
-            pass
+    """Remember the stored status on the instance (not in Redis: a cache
+    blip used to fail the whole save; not keyed by pk in shared state)."""
+    instance._notify_old_status = (
+        sender.objects.filter(pk=instance.pk).values_list('status', flat=True).first()
+        if instance.pk else None
+    )
 
 
 @receiver(post_save, sender='personal_shop.PersonalShopRequest')
 def notify_personal_shop_request_events(sender, instance, created, **kwargs):
     """Notify on TrunkAssist request status changes with a configured template."""
-    old_status = cache.get(f'pshop_old_status:{instance.pk}')
-    cache.delete(f'pshop_old_status:{instance.pk}')
+    old_status = getattr(instance, '_notify_old_status', None)
 
     if created or old_status == instance.status:
         return

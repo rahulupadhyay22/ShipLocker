@@ -37,21 +37,16 @@ IN_WAREHOUSE_STATUSES = {
 }
 
 
-# Track original status before save (same shape as apps/shipments/signals.py's
-# _original_tracking_numbers) so a parcel saved twice with the same status
-# doesn't double-count.
-_original_statuses = {}
-
-
+# Original status, kept on the instance being saved (a module-level dict
+# keyed by pk was shared across gthread threads and leaked entries when a
+# save raised between pre_save and post_save) so a parcel saved twice with
+# the same status doesn't double-count.
 @receiver(pre_save, sender=Parcel)
 def store_original_status(sender, instance, **kwargs):
-    if instance.pk:
-        try:
-            _original_statuses[instance.pk] = Parcel.objects.get(pk=instance.pk).status
-        except Parcel.DoesNotExist:
-            _original_statuses[instance.pk] = None
-    else:
-        _original_statuses[instance.pk] = None
+    instance._original_status = (
+        Parcel.objects.filter(pk=instance.pk).values_list('status', flat=True).first()
+        if instance.pk else None
+    )
 
 
 def _handle_parcel_entered_warehouse(parcel, today):
@@ -113,12 +108,11 @@ def sync_batch_on_status_change(sender, instance, created, **kwargs):
         # Treat this as an explicit, separate transition rather than
         # inferring one from a diff. Parcel.status defaults to 'pending', so
         # any other initial status here is not expected and is a no-op.
-        _original_statuses.pop(instance.pk, None)
         if instance.status in IN_WAREHOUSE_STATUSES:
             _handle_parcel_entered_warehouse(instance, today)
         return
 
-    original_status = _original_statuses.pop(instance.pk, None)
+    original_status = getattr(instance, '_original_status', None)
     if original_status == instance.status:
         return  # no real transition — e.g. an unrelated field was updated
 

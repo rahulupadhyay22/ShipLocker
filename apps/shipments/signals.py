@@ -5,6 +5,7 @@ When a tracking number is added to a shipment, automatically fetch
 the latest tracking status from the carrier API.
 """
 
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 from django.utils import timezone
@@ -32,21 +33,16 @@ def delete_document_from_storage(sender, instance, **kwargs):
     delete_storage_file('invoices', instance.document_url)
 
 
-# Track original values before save
-_original_tracking_numbers = {}
-
-
 @receiver(pre_save, sender=Shipment)
-def store_original_tracking_number(sender, instance, **kwargs):
-    """Store the original tracking number before save to detect changes."""
-    if instance.pk:
-        try:
-            original = Shipment.objects.get(pk=instance.pk)
-            _original_tracking_numbers[instance.pk] = original.tracking_number
-        except Shipment.DoesNotExist:
-            _original_tracking_numbers[instance.pk] = ''
-    else:
-        _original_tracking_numbers[instance.pk] = ''
+def store_original_values(sender, instance, **kwargs):
+    """Remember the stored tracking number and payment status on the instance
+    being saved, to detect real changes in post_save. (Module-level dicts
+    keyed by pk were shared across threads and only cleaned up on a change,
+    so they grew for the life of each worker.)"""
+    row = (Shipment.objects.filter(pk=instance.pk)
+           .values('tracking_number', 'payment_status').first() if instance.pk else None) or {}
+    instance._original_tracking_number = row.get('tracking_number') or ''
+    instance._original_payment_status = row.get('payment_status') or ''
 
 
 @receiver(post_save, sender=Shipment)
@@ -56,8 +52,8 @@ def sync_tracking_on_number_change(sender, instance, created, **kwargs):
     1. A new tracking number is added
     2. The tracking number is changed
     """
-    from .services.carrier_factory import CarrierFactory, should_apply_carrier_status
-    
+    from .services.carrier_factory import CarrierFactory
+
     # Skip if no tracking number
     if not instance.tracking_number:
         return
@@ -68,23 +64,31 @@ def sync_tracking_on_number_change(sender, instance, created, **kwargs):
         return
     
     # Check if tracking number changed
-    original_tracking = _original_tracking_numbers.get(instance.pk, '')
+    original_tracking = getattr(instance, '_original_tracking_number', '')
     
     if instance.tracking_number == original_tracking:
         # No change in tracking number
         return
     
-    # Clean up stored value
-    if instance.pk in _original_tracking_numbers:
-        del _original_tracking_numbers[instance.pk]
-    
-    logger.info(f"Auto-syncing tracking for shipment {instance.id} ({instance.tracking_number})")
-    
+    # The carrier call (up to 10s) runs after the save commits: inside the
+    # admin's transaction it held the shipment's row lock for the whole call.
+    pk, carrier, tracking_number = instance.pk, instance.carrier, instance.tracking_number
+    transaction.on_commit(lambda: _sync_tracking_now(pk, carrier, tracking_number))
+
+
+def _sync_tracking_now(pk, carrier, tracking_number):
+    from .services.carrier_factory import CarrierFactory, should_apply_carrier_status
+
+    instance = Shipment.objects.filter(pk=pk, tracking_number=tracking_number).first()
+    if instance is None:
+        return  # deleted, or the tracking number changed again meanwhile
+    logger.info(f"Auto-syncing tracking for shipment {pk} ({tracking_number})")
+
     try:
         # Get tracking info from carrier
         result = CarrierFactory.track_shipment(
-            instance.carrier,
-            instance.tracking_number
+            carrier,
+            tracking_number
         )
         
         if not result or not result.success:
@@ -130,20 +134,6 @@ def sync_tracking_on_number_change(sender, instance, created, **kwargs):
         logger.exception(f"Error auto-syncing tracking for {instance.id}")
 
 
-# Track original payment_status before save (same shape as _original_tracking_numbers above)
-_original_payment_status = {}
-
-
-@receiver(pre_save, sender=Shipment)
-def store_original_payment_status(sender, instance, **kwargs):
-    """Store the original payment_status before save to detect a real transition into 'paid'."""
-    if instance.pk:
-        try:
-            _original_payment_status[instance.pk] = Shipment.objects.get(pk=instance.pk).payment_status
-        except Shipment.DoesNotExist:
-            _original_payment_status[instance.pk] = ''
-    else:
-        _original_payment_status[instance.pk] = ''
 
 
 @receiver(post_save, sender=Shipment)
@@ -152,7 +142,7 @@ def generate_invoice_on_paid(sender, instance, created, **kwargs):
     into 'paid'. Deliberately thin — all the real work is InvoiceService's
     job. A failure here must never raise out of the payment-verification
     request; it's logged loudly and a manual admin action exists as backstop."""
-    was = _original_payment_status.pop(instance.pk, '')
+    was = getattr(instance, '_original_payment_status', '')
 
     if created or was == 'paid' or instance.payment_status != 'paid':
         return

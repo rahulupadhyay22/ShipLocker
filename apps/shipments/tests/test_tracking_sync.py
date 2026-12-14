@@ -65,10 +65,14 @@ class TrackingSyncTests(TestCase):
 
     def test_tracking_number_signal_saves_events(self):
         result = _result('in_transit', [_event('pickup', 3)])
-        with patch.object(CarrierFactory, 'track_shipment', return_value=result):
+        with (
+            patch.object(CarrierFactory, 'track_shipment', return_value=result) as track,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             self.shipment.refresh_from_db()
             self.shipment.tracking_number = 'TRK999'
             self.shipment.save()
+            track.assert_not_called()  # carrier is called after commit, not during the save
         self.assertEqual(TrackingEvent.objects.filter(shipment=self.shipment).count(), 1)
 
 

@@ -223,6 +223,20 @@ class BlueDartService:
                 events=[],
                 error=f'BlueDart temporarily unavailable: {str(e)}'
             )
+        except (ValueError, AttributeError, TypeError, KeyError, IndexError) as e:
+            # Malformed body (non-JSON, a list instead of an object, a null
+            # where a dict was expected): a result, not an uncaught crash.
+            logger.exception(f"BlueDart returned an unexpected response for {tracking_number}")
+            return TrackingResult(
+                success=False,
+                status='',
+                status_description='',
+                location='',
+                timestamp=None,
+                raw_status='',
+                events=[],
+                error=f'Unexpected response from carrier: {type(e).__name__}'
+            )
         except requests.exceptions.RequestException as e:
             logger.exception(f"BlueDart API error for {tracking_number}")
             return TrackingResult(

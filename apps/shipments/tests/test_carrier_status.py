@@ -88,8 +88,12 @@ class StatusNeverMovesBackwardsTests(TestCase):
     def test_tracking_number_signal_cannot_revive_a_cancelled_shipment(self):
         Shipment.objects.filter(pk=self.shipment.pk).update(status='cancelled')
         self.shipment.refresh_from_db()
-        with patch.object(CarrierFactory, 'track_shipment', return_value=_result('in_transit')):
+        with (
+            patch.object(CarrierFactory, 'track_shipment', return_value=_result('in_transit')) as track,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             self.shipment.tracking_number = 'TRK2'
             self.shipment.save()
+        track.assert_called_once()  # the sync really ran
         self.shipment.refresh_from_db()
         self.assertEqual(self.shipment.status, 'cancelled')
