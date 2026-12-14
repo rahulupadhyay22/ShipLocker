@@ -47,6 +47,14 @@ class TemplateScanTests(TestCase):
                     offenders.append(str(p.relative_to(TEMPLATES)))
         self.assertEqual(offenders, [])
 
+    def test_every_data_call_name_is_allowlisted(self):
+        js = (Path(settings.BASE_DIR) / 'static/js/csp-actions.js').read_text(encoding='utf-8')
+        allowed = set(re.findall(r"'([A-Za-z]+)'", js[js.index('var CALLABLE'):js.index('];')]))
+        used = {name for p in _customer_templates()
+                for name in re.findall(r'data-call="([^"]+)"', p.read_text(encoding='utf-8'))}
+        self.assertTrue(used)
+        self.assertEqual(used - allowed, set())
+
     def test_cached_pages_have_no_inline_scripts(self):
         for name in CACHED_TEMPLATES:
             with self.subTest(template=name):

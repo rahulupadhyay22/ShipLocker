@@ -82,6 +82,9 @@
 
     document.addEventListener('submit', function (e) {
         var form = e.target;
+        if (e.defaultPrevented) {
+            return;  // cancelled (e.g. data-confirm answered "Cancel")
+        }
         if (!(form instanceof HTMLFormElement) || !form.matches('[data-guard-submit]')) {
             return;
         }

@@ -3,7 +3,9 @@
  * Security Policy blocks (see indiabox/middleware.py). Loaded on every page.
  *
  *   data-call="fnName" [data-arg="x"]
- *       Calls window.fnName(el, event), or fnName(arg, el, event) when
+ *       fnName must be listed in CALLABLE below (so injected markup can't
+ *       invoke arbitrary globals). Calls window.fnName(el, event), or
+ *       fnName(arg, el, event) when
  *       data-arg is set (all-digit args become numbers). Fires on submit for
  *       <form>, on change for <select>/<input>/<textarea>, else on click.
  *       Returning false cancels the event's default action.
@@ -18,12 +20,24 @@
 (function () {
     'use strict';
 
+    // Page functions templates may call via data-call. Add new ones here
+    // (indiabox/test_csp.py fails if a template uses an unlisted name).
+    var CALLABLE = [
+        'toggleSidebar', 'toggleMobileAccount', 'toggleAnnouncements',
+        'toggleSelectAll', 'updateSummary', 'removeParcelCard', 'goToStep',
+        'selectSavedAddress', 'openDeclarationModal', 'closeDeclarationModal',
+        'signDeclaration', 'confirmDeclarationSigned',
+        'openImagePreview', 'openPreviousImagePreview', 'closeImagePreview',
+        'prevImage', 'nextImage'
+    ];
+
     function parseArg(value) {
         return /^\d+$/.test(value) ? Number(value) : value;
     }
 
     function call(el, event) {
-        var fn = window[el.dataset.call];
+        var name = el.dataset.call;
+        var fn = CALLABLE.indexOf(name) !== -1 ? window[name] : null;
         if (typeof fn !== 'function') {
             return;
         }
@@ -74,6 +88,8 @@
         if (el.hasAttribute && el.hasAttribute('data-autosubmit') && el.form) el.form.submit();
     });
 
+    // Capture phase: confirm / prevent run before any other submit handler
+    // (e.g. form-loading.js's spinner), like the inline onsubmit they replace.
     document.addEventListener('submit', function (event) {
         var form = event.target;
         if (form.hasAttribute('data-prevent-submit')) {
@@ -85,7 +101,7 @@
             return;
         }
         if (form.dataset.call !== undefined) call(form, event);
-    });
+    }, true);
 
     // Image load errors don't bubble, so listen in the capture phase.
     document.addEventListener('error', function (event) {
